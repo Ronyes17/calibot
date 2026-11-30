@@ -13,5 +13,6 @@ dependencies = [
     "litellm>=1.61.16",
     "pydantic-ai>=0.0.27",
     "pydantic-settings>=2.8.0",
+    "pymupdf>=1.24",
     "python-telegram-bot[ext]>=21.10",
 ]

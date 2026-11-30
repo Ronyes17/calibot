@@ -56,6 +56,8 @@ def set_calendar_service(service, owner_chat_id: int = None) -> None:
     agent.set_read_executor("read_email", read_email)
     from app import features
     features.register(service, owner_chat_id)
+    from app import tutor
+    tutor.register(owner_chat_id)
     agent.set_read_executor("list_tasks", list_tasks)
     agent.set_read_executor("search_events", search_events)
     agent.set_read_executor("remember_preference", remember_preference)

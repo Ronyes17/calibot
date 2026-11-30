@@ -240,6 +240,14 @@ async def morning_brief() -> None:
             if len(rest) > 5:
                 lines.append(f"  ...ועוד {len(rest) - 5}")
 
+    try:
+        from app import tutor
+        study = tutor.brief_line()
+        if study:
+            lines.append("\n" + study)
+    except Exception as exc:
+        logger.warning("שורת הלימודים בבריף נכשלה: %s", exc)
+
     await _deps.send(_deps.chat_id, "\n".join(lines))
 
 
@@ -521,6 +529,16 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         CronTrigger(hour=features.LEARN_HOUR, minute=features.LEARN_MINUTE),
         id="learn_memory", coalesce=True, misfire_grace_time=7200,
         replace_existing=True,
+    )
+    from app import tutor
+
+    async def _study_push():
+        await tutor.practice_push(policy.may_send, deps.fetch_events, deps.chat_id)
+
+    scheduler.add_job(
+        _study_push, CronTrigger(minute="10,40"),
+        id="study_push", coalesce=True, misfire_grace_time=300,
+        max_instances=1, replace_existing=True,
     )
     scheduler.add_job(
         extras.event_reminders, CronTrigger(minute="*/5"),
