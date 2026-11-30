@@ -170,6 +170,10 @@ async def telegram_webhook(update: TelegramUpdate):
         chat_id = update.callback_query["message"]["chat"]["id"]
         if not policy.is_allowed(chat_id):
             return {"status": "ok"}
+        if str(update.callback_query.get("data", "")).startswith("tq:"):
+            from app import tutor
+            await tutor.handle_callback(update.callback_query)
+            return {"status": "ok"}
         await confirm.handle_callback(update.callback_query)
         return {"status": "ok"}
 
@@ -189,6 +193,13 @@ async def telegram_webhook(update: TelegramUpdate):
             chat_id,
             f"צריך לחבר את חשבון גוגל: {calendar_service.get_auth_url()}",
         )
+        return {"status": "ok"}
+
+    # --- 3א0. חומר לימוד: קובץ עם כיתוב "לימוד <בחינה>" -> המורה ---
+    from app import tutor
+    if tutor.wants(update.message):
+        tutor.start_ingest_job(chat_id, update.message)
+        await send_telegram_message(chat_id, "📚 קיבלתי. קולטת את החומר ברקע…")
         return {"status": "ok"}
 
     # --- 3א. הקלטה ארוכה / קובץ אודיו: תמלול וסיכום ברקע ---
@@ -248,6 +259,10 @@ async def telegram_webhook(update: TelegramUpdate):
     quick = await _quick_command(chat_id, user_message)
     if quick is not None:
         await send_telegram_message(chat_id, quick)
+        return {"status": "ok"}
+
+    # --- 4א. תשובה באות לשאלת תרגול פתוחה ("ב") ---
+    if await tutor.try_text_answer(chat_id, user_message):
         return {"status": "ok"}
 
     # --- 5. אישור בטקסט ---

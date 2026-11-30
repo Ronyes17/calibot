@@ -389,6 +389,11 @@ TOOLS += _features.TOOLS
 READ_TOOLS |= _features.READ
 WRITE_TOOLS |= _features.WRITE
 
+# כלי המורה הפרטי (tutor.py) — כולם מתבצעים מיד
+from app import tutor as _tutor  # noqa: E402
+TOOLS += _tutor.TOOLS
+READ_TOOLS |= _tutor.READ
+
 # מוזרק מבחוץ כדי שהמודול יישאר נבדק בלי גוגל
 _read_executors: dict = {}
 
