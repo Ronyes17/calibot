@@ -535,6 +535,19 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
     async def _study_push():
         await tutor.practice_push(policy.may_send, deps.fetch_events, deps.chat_id)
 
+    from app import tutor_rg
+
+    async def _study_fetch():
+        async def notify(text):
+            await deps.send(deps.chat_id, text)
+        result = await tutor_rg.tick(notify)
+        logger.info("קליטת שיעורים: %s", result)
+
+    scheduler.add_job(
+        _study_fetch, CronTrigger(minute="5,20,35,50"),
+        id="study_fetch", coalesce=True, misfire_grace_time=300,
+        max_instances=1, replace_existing=True,
+    )
     scheduler.add_job(
         _study_push, CronTrigger(minute="10,40"),
         id="study_push", coalesce=True, misfire_grace_time=300,

@@ -393,6 +393,9 @@ WRITE_TOOLS |= _features.WRITE
 from app import tutor as _tutor  # noqa: E402
 TOOLS += _tutor.TOOLS
 READ_TOOLS |= _tutor.READ
+from app import tutor_rg as _tutor_rg  # noqa: E402
+TOOLS += _tutor_rg.TOOLS
+READ_TOOLS |= _tutor_rg.READ
 
 # מוזרק מבחוץ כדי שהמודול יישאר נבדק בלי גוגל
 _read_executors: dict = {}

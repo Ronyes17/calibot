@@ -1,0 +1,233 @@
+"""בדיקות למקור רגב גוטמן ולבחינות עבר. בלי רשת."""
+import asyncio
+import json
+from datetime import datetime
+
+import pytest
+
+from app import db, tutor, tutor_rg
+
+COOKIE = "wordpress_logged_in_abc=ron%7C123%7Cxyz"
+TOPIC = "https://www.regevgutman.co.il/courses/economics-isa/lessons/economics-isa-1/topic/t1/"
+BOOK = ("https://www.regevgutman.co.il/wp-content/themes/flipbook/lesson-1/"
+        "questions/FlipBook/questions.html")
+ANSWERS = BOOK.replace("/questions/", "/answers/").replace("questions.html", "answers.html")
+
+COURSE_PAGE = '''
+<a href="/courses/economics-isa/lessons/economics-isa-1/">גשו לשיעור</a>
+<a class="x" href="https://www.regevgutman.co.il/courses/economics-isa/lessons/economics-isa-1/topic/t1/">
+  <span>יחידה 1 &#8211; עקומת תמורה</span> <span>אורך: 00:15:24</span></a>
+<a href="/courses/economics-isa/lessons/economics-isa-1/topic/t2/">שאלת תרגול 1</a>
+<a href="/courses/economics-isa/lessons/economics-isa-1/topic/t1/">יחידה 1 שוב</a>
+<a href="/courses/other/lessons/x/topic/y/">קורס אחר</a>
+'''
+TOPIC_PAGE = f'''<body class="rtl logged-in single">
+<iframe src="https://iframe.mediadelivery.net/embed/660752/6476fc26-b83b-4e74-acb0-09d09f292449?autoplay=false"></iframe>
+<iframe src="{ANSWERS}"></iframe><iframe src="{BOOK}"></iframe></body>'''
+EMBED = ('var isDrm = false; var useFairplay = false; licenseUrl: "/WidevineLicense/1/2" '
+         'src="https://vz-969d48de-bd0.b-cdn.net/6476fc26-b83b-4e74-acb0-09d09f292449/playlist.m3u8"')
+MASTER = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1280x720
+720p/video.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=426x240
+240p/video.m3u8
+"""
+
+
+@pytest.fixture(autouse=True)
+def fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    db.init_db()
+    tutor.init_tables()
+    tutor_rg.init_tables()
+    monkeypatch.setattr(tutor, "_owner", 1)
+    monkeypatch.setattr(tutor_rg, "DELAY", 0)
+    monkeypatch.setattr(tutor_rg, "COURSES", {"economics": "economics-isa"})
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+NIGHT = datetime(2026, 12, 2, 2, 0, tzinfo=tutor.TZ)
+
+
+def wire(monkeypatch, pages, transcript="תמלול של שיעור על עקומת תמורה. " * 10):
+    fetched, notes = [], []
+
+    async def fake_get(url, cookie=False, binary=False):
+        fetched.append((url, cookie))
+        value = pages.get(url)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    async def fake_transcribe(raw):
+        return transcript
+
+    async def fake_llm(prompt, max_tokens=4000):
+        return "[]"
+
+    async def notify(text):
+        notes.append(text)
+
+    monkeypatch.setattr(tutor_rg, "_get", fake_get)
+    monkeypatch.setattr(tutor_rg, "_download_audio",
+                        lambda playlist, out: out.write_bytes(b"mp3:" + playlist.encode()))
+    monkeypatch.setattr(tutor, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    return fetched, notes, notify
+
+
+# ---------------------------------------------------------------- פענוח
+
+def test_parse_outline_orders_dedupes_and_scopes():
+    items = tutor_rg.parse_outline(COURSE_PAGE, "economics-isa")
+    assert [i["title"] for i in items] == ["יחידה 1 – עקומת תמורה", "שאלת תרגול 1"]
+    assert items[0]["lesson"] == "economics-isa-1" and items[0]["url"] == TOPIC
+
+
+def test_page_parsers():
+    assert tutor_rg.is_logged_in(TOPIC_PAGE)
+    assert not tutor_rg.is_logged_in('<body class="rtl single">')
+    assert tutor_rg.find_video(TOPIC_PAGE) == (
+        "660752", "6476fc26-b83b-4e74-acb0-09d09f292449")
+    assert tutor_rg.find_questions_booklet(TOPIC_PAGE) == BOOK
+    assert tutor_rg.find_questions_booklet(f'<iframe src="{ANSWERS}">') is None
+    info = tutor_rg.embed_info(EMBED)
+    assert info["drm"] is False and info["playlist"].endswith("/playlist.m3u8")
+    assert tutor_rg.embed_info("var isDrm = true;")["drm"] is True
+    assert tutor_rg.lowest_variant(MASTER, "https://cdn/x/playlist.m3u8") == \
+        "https://cdn/x/240p/video.m3u8"
+
+
+def test_cookie_only_goes_to_the_course_site():
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    with pytest.raises(ValueError):
+        run(tutor_rg._get("https://evil.example/x", cookie=True))
+
+
+def test_set_cookie_validates():
+    assert "לא נראית" in tutor_rg.set_cookie("הסיסמה שלי")
+    assert "נשמר" in tutor_rg.set_cookie(f' "{COOKIE}" ')
+    assert tutor_rg.kv_get("rg_cookie") == COOKIE
+
+
+# ---------------------------------------------------------------- ריצה
+
+def test_tick_gates(monkeypatch):
+    fetched, notes, notify = wire(monkeypatch, {})
+    assert run(tutor_rg.tick(notify, NIGHT)) == "אין התחברות"
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    assert run(tutor_rg.tick(notify, NIGHT.replace(hour=14))) == "מחוץ לשעות"
+    tutor_rg.kv_set("rg_paused", "לבקשתך")
+    assert run(tutor_rg.tick(notify, NIGHT)).startswith("מושהה")
+    assert fetched == []
+
+
+def test_video_then_booklet_never_answers(monkeypatch):
+    base = BOOK.rsplit("/", 1)[0] + "/files/mobile/"
+    pages = {
+        "https://www.regevgutman.co.il/courses/economics-isa/": COURSE_PAGE,
+        TOPIC: TOPIC_PAGE,
+        "https://iframe.mediadelivery.net/embed/660752/6476fc26-b83b-4e74-acb0-09d09f292449": EMBED,
+        "https://vz-969d48de-bd0.b-cdn.net/6476fc26-b83b-4e74-acb0-09d09f292449/playlist.m3u8": MASTER,
+        base + "1.jpg": b"p1", base + "2.jpg": b"p2",
+    }
+    fetched, notes, notify = wire(monkeypatch, pages)
+
+    async def fake_ocr(images):
+        return "חוברת תרגילים. " * 20 + str(len(images))
+
+    monkeypatch.setattr(tutor, "ocr_images", fake_ocr)
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+
+    assert run(tutor_rg.tick(notify, NIGHT)) == "done: יחידה 1 – עקומת תמורה"
+    unit = tutor._one("SELECT * FROM tutor_units")
+    assert (unit["exam"], unit["kind"], unit["source"]) == ("economics", "transcript", TOPIC)
+    # הדף של הנושא נמשך עם העוגייה; ה-CDN בלי
+    assert (TOPIC, True) in fetched
+    assert all(not c for u, c in fetched if "b-cdn" in u or "mediadelivery" in u)
+
+    # החוברת נרשמה ומקבלת עדיפות בריצה הבאה
+    assert run(tutor_rg.tick(notify, NIGHT)).startswith("done: חוברת תרגילים")
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_units WHERE kind='booklet'")["n"] == 1
+    assert not any("/answers/" in u for u, _ in fetched)
+    assert notes == []
+    assert "1/2 סרטונים, 1 חוברות" in tutor_rg.status_text()
+
+
+def test_daily_cap(monkeypatch):
+    fetched, notes, notify = wire(monkeypatch, {})
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    monkeypatch.setattr(tutor_rg, "MAX_PER_DAY", 1)
+    tutor._exec("INSERT INTO tutor_rg_items (exam, kind, url, state, done_at) "
+                "VALUES ('economics', 'video', 'u', 'done', ?)", (NIGHT.isoformat(),))
+    assert run(tutor_rg.tick(notify, NIGHT)) == "הגענו לתקרה היומית"
+
+
+def test_expired_session_clears_cookie_and_asks(monkeypatch):
+    pages = {"https://www.regevgutman.co.il/courses/economics-isa/": COURSE_PAGE,
+             TOPIC: '<body class="rtl single">לא רשום</body>'}
+    fetched, notes, notify = wire(monkeypatch, pages)
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    assert run(tutor_rg.tick(notify, NIGHT)) == "ההתחברות פגה"
+    assert tutor_rg.kv_get("rg_cookie") is None and "/rgcookie" in notes[0]
+    assert tutor._one("SELECT state FROM tutor_rg_items WHERE url = ?", (TOPIC,))["state"] == "new"
+
+
+def test_block_pauses_everything(monkeypatch):
+    pages = {"https://www.regevgutman.co.il/courses/economics-isa/": COURSE_PAGE,
+             TOPIC: tutor_rg.Blocked("429")}
+    fetched, notes, notify = wire(monkeypatch, pages)
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    assert run(tutor_rg.tick(notify, NIGHT)) == "נחסם"
+    n = len(fetched)
+    assert run(tutor_rg.tick(notify, NIGHT)).startswith("מושהה")
+    assert len(fetched) == n and len(notes) == 1
+    assert "חידשתי" in run(tutor_rg.study_source("resume"))
+
+
+def test_drm_video_is_skipped(monkeypatch):
+    pages = {
+        "https://www.regevgutman.co.il/courses/economics-isa/": COURSE_PAGE,
+        TOPIC: TOPIC_PAGE.replace(f'<iframe src="{BOOK}"></iframe>', ""),
+        "https://iframe.mediadelivery.net/embed/660752/6476fc26-b83b-4e74-acb0-09d09f292449":
+            "var isDrm = true;",
+    }
+    fetched, notes, notify = wire(monkeypatch, pages)
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    assert run(tutor_rg.tick(notify, NIGHT)).startswith("skipped")
+    assert not tutor._rows("SELECT * FROM tutor_units")
+
+
+# ---------------------------------------------------------------- בחינות עבר
+
+def test_past_exam_uses_official_key_only(monkeypatch):
+    async def fake_llm(prompt, max_tokens=4000):
+        assert "מפתח התשובות" in prompt
+        return json.dumps([
+            {"number": 1, "topic": "ביקוש", "stem": "מה יקרה למחיר שיווי המשקל כאשר...",
+             "options": ["יעלה", "ירד", "לא ישתנה", "לא ניתן לדעת", "אף תשובה"], "correct": 0},
+            {"number": 2, "topic": "היצע", "stem": "שאלה שאין לה תשובה במפתח הרשמי",
+             "options": ["א", "ב", "ג", "ד", "ה"], "correct": None},
+        ])
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    exam = tutor.resolve_exam("כלכלה")
+    unit_id, _ = tutor.save_unit("economics", "בחינת עבר", "past_exam", "שאלון " * 100)
+    assert run(tutor.extract_past_exam(exam, unit_id, "שאלון " * 100)) == (1, 1)
+    q = tutor._one("SELECT * FROM tutor_questions")
+    assert (q["origin"], q["verified"], q["correct"]) == ("past_exam", "official", 0)
+    assert "מבחינת עבר של הרשות" in tutor._question_text(q)
+
+
+def test_url_ingest_is_limited_to_the_official_bank():
+    assert "רק מהמאגר הרשמי" in run(tutor.study_add_url("https://example.com/a.pdf", "כלכלה"))
+    assert "רק מהמאגר הרשמי" in run(tutor.study_add_url("http://www.isa.gov.il/a.pdf", "כלכלה"))
+    assert "רק מהמאגר הרשמי" in run(
+        tutor.study_add_url("https://isa.gov.il.evil.com/a.pdf", "כלכלה"))
+
+
+def test_isa_exams_get_five_options():
+    assert tutor.option_count(tutor.resolve_exam("חשבונאות")) == 5
+    assert tutor.option_count(tutor.resolve_exam("משכנתאות")) == 4

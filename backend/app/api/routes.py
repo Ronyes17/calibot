@@ -256,6 +256,18 @@ async def telegram_webhook(update: TelegramUpdate):
         return {"status": "ok"}
 
     # --- 4. פקודות מהירות ---
+    # עוגיית ההתחברות לאתר הקורסים: נשמרת, וההודעה נמחקת מהצ'אט
+    if user_message.strip().startswith(("/rgcookie", "/rghelp")):
+        from app import tutor_rg
+        if user_message.strip().startswith("/rghelp"):
+            await send_telegram_message(chat_id, tutor_rg.HELP)
+        else:
+            reply = tutor_rg.set_cookie(user_message.strip()[len("/rgcookie"):])
+            await confirm._tg("deleteMessage", {
+                "chat_id": chat_id, "message_id": update.message.get("message_id")})
+            await send_telegram_message(chat_id, reply)
+        return {"status": "ok"}
+
     quick = await _quick_command(chat_id, user_message)
     if quick is not None:
         await send_telegram_message(chat_id, quick)

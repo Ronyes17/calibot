@@ -1,0 +1,461 @@
+"""
+מקור חומר למורה: אתר הקורסים של רגב גוטמן (LearnDash + Bunny Stream).
+
+ניקול עוברת בלילה על הקורסים שרון רשום אליהם, שיעור אחרי שיעור:
+  סרטון  -> אודיו ברזולוציה הנמוכה ביותר -> תמלול -> יחידת חומר + שאלות
+  חוברת תרגילים (דפדוף) -> תמונות העמודים -> OCR -> יחידת חומר + תרגילים
+
+נעשה באישור בכתב של בעל האתר (1.12.2026), בתנאים שלו ושלנו:
+- רק עם החשבון האישי של רון. אין סיסמה בשרת: רון מתחבר בדפדפן בעצמו
+  (ההתחברות מוגנת ב-reCAPTCHA ואנחנו לא עוקפים אותה) ומוסר את עוגיית
+  ההתחברות בפקודה /rgcookie. כשהיא פגה — ניקול מבקשת חדשה.
+- בלי עומס: בקשה אחת בכל פעם, השהיה בין בקשות, סרטון אחד בכל ריצה,
+  תקרה יומית, רק בשעות הלילה, ועצירה מיידית ב-403/429.
+- רק חוברות התרגילים. חוברות הפתרונות מסומנות "לצפייה באתר בלבד"
+  והאישור לא כולל אותן — לא מורידים אותן.
+- סרטון עם DRM לא מורידים. התמלולים נשארים במסד המקומי בלבד.
+
+env (ברירות מחדל בסוגריים):
+  RG_ENABLED (1)   RG_HOURS (00:30-06:30)   RG_MAX_PER_DAY (20)
+  RG_DELAY_SEC (8)   RG_QUESTIONS_PER_VIDEO (4)
+  RG_COURSES (economics=economics-isa,accounting=full-accounting-isa-2,
+              finance=full-finance-isa)
+"""
+
+import asyncio
+import html as html_lib
+import logging
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+from urllib.parse import unquote, urljoin, urlparse
+
+from app import db, tutor
+
+logger = logging.getLogger(__name__)
+
+BASE = os.getenv("RG_BASE", "https://www.regevgutman.co.il").rstrip("/")
+ENABLED = os.getenv("RG_ENABLED", "1") != "0"
+HOURS = os.getenv("RG_HOURS", "00:30-06:30")
+MAX_PER_DAY = int(os.getenv("RG_MAX_PER_DAY", 20))
+DELAY = float(os.getenv("RG_DELAY_SEC", 8))
+QUESTIONS_PER_VIDEO = int(os.getenv("RG_QUESTIONS_PER_VIDEO", 4))
+COURSES = dict(
+    pair.split("=", 1) for pair in os.getenv(
+        "RG_COURSES",
+        "economics=economics-isa,accounting=full-accounting-isa-2,finance=full-finance-isa",
+    ).split(",") if "=" in pair
+)
+MAX_BOOKLET_PAGES = 120
+USER_AGENT = "NikolStudyBot/1.0 (personal study assistant; approved by site owner)"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tutor_rg_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exam TEXT NOT NULL, kind TEXT NOT NULL,         -- video | booklet
+    url TEXT NOT NULL UNIQUE, lesson TEXT, title TEXT, position INTEGER,
+    state TEXT NOT NULL DEFAULT 'new',              -- new | done | failed | skipped
+    attempts INTEGER NOT NULL DEFAULT 0, note TEXT, done_at TEXT
+);
+CREATE TABLE IF NOT EXISTS tutor_kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+class Blocked(Exception):
+    """האתר ביקש לעצור (403/429/אתגר). לא מנסים שוב עד שרון מאשר."""
+
+
+class SessionExpired(Exception):
+    pass
+
+
+def init_tables() -> None:
+    with db.get_conn() as conn:
+        conn.executescript(SCHEMA)
+
+
+def kv_get(key: str) -> Optional[str]:
+    row = tutor._one("SELECT value FROM tutor_kv WHERE key = ?", (key,))
+    return row["value"] if row else None
+
+
+def kv_set(key: str, value: Optional[str]) -> None:
+    with db.get_conn() as conn:
+        if value is None:
+            conn.execute("DELETE FROM tutor_kv WHERE key = ?", (key,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO tutor_kv (key, value) VALUES (?, ?)",
+                         (key, value))
+
+
+# ================================================================ פענוח דפים
+
+def _clean(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html_lib.unescape(text)).strip()
+
+
+def parse_outline(page: str, slug: str) -> list[dict]:
+    """רשימת הנושאים של קורס מדף הקורס, לפי סדר ההופעה."""
+    prefix = f"/courses/{slug}/lessons/"
+    items, seen = [], set()
+    for m in re.finditer(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S):
+        href = m.group(1).split("#")[0]
+        path = unquote(urlparse(href).path)
+        if prefix not in path or "/topic/" not in path:
+            continue
+        url = urljoin(BASE + "/", href)
+        if url in seen:
+            continue
+        title = re.sub(r"\s*אורך\s*:?\s*[\d:]+\s*$", "", _clean(m.group(2)))
+        if not title:
+            continue
+        seen.add(url)
+        items.append({"url": url, "title": title[:200],
+                      "lesson": path.split(prefix, 1)[1].split("/", 1)[0]})
+    return items
+
+
+def is_logged_in(page: str) -> bool:
+    body = re.search(r"<body[^>]*class=\"([^\"]*)\"", page)
+    return bool(body and "logged-in" in body.group(1).split())
+
+
+def find_video(page: str) -> Optional[tuple[str, str]]:
+    """(library, video_id) של נגן Bunny Stream בדף, אם יש."""
+    m = re.search(r"iframe\.mediadelivery\.net/embed/(\d+)/([0-9a-f-]{36})", page)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def find_questions_booklet(page: str) -> Optional[str]:
+    """כתובת חוברת התרגילים. חוברת הפתרונות (answers) לעולם לא מוחזרת."""
+    for m in re.finditer(r'https?://[^"\'\s]+/wp-content/themes/flipbook/[^"\'\s]+\.html',
+                         page):
+        url = m.group(0)
+        if "/questions/" in url and "/answers/" not in url:
+            return url
+    return None
+
+
+def embed_info(embed_page: str) -> dict:
+    drm = bool(re.search(r"Drm\s*=\s*true", embed_page, re.I))
+    m = re.search(r"https://[\w.-]+\.b-cdn\.net/[0-9a-f-]{36}/playlist\.m3u8", embed_page)
+    return {"drm": drm, "playlist": m.group(0) if m else None}
+
+
+def lowest_variant(master: str, master_url: str) -> str:
+    """הגרסה עם קצב הנתונים הנמוך ביותר מתוך master playlist."""
+    best, best_bw = None, None
+    lines = master.splitlines()
+    for i, line in enumerate(lines):
+        m = re.search(r"#EXT-X-STREAM-INF:.*?BANDWIDTH=(\d+)", line)
+        if not m:
+            continue
+        uri = next((x.strip() for x in lines[i + 1:] if x.strip() and not x.startswith("#")),
+                   None)
+        if uri and (best_bw is None or int(m.group(1)) < best_bw):
+            best, best_bw = uri, int(m.group(1))
+    return urljoin(master_url, best) if best else master_url
+
+
+# ================================================================ רשת
+
+async def _get(url: str, cookie: bool = False, binary: bool = False):
+    """בקשה אחת, עם השהיה אחריה. 403/429 = עוצרים הכול."""
+    import httpx
+    headers = {"User-Agent": USER_AGENT}
+    if cookie:
+        if urlparse(url).netloc != urlparse(BASE).netloc:
+            raise ValueError("העוגייה נשלחת רק לאתר הקורס")
+        value = kv_get("rg_cookie")
+        if not value:
+            raise SessionExpired()
+        headers["Cookie"] = value
+    if "b-cdn.net" in url or "mediadelivery.net" in url:
+        headers["Referer"] = "https://iframe.mediadelivery.net/"
+    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        resp = await client.get(url, headers=headers)
+    await asyncio.sleep(DELAY)
+    if resp.status_code in (403, 429, 503) or "cf-mitigated" in resp.headers:
+        raise Blocked(f"{resp.status_code} מ-{urlparse(url).netloc}")
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    return resp.content if binary else resp.text
+
+
+def _download_audio(playlist: str, out: Path) -> None:
+    """HLS -> mp3 מונו 16kHz. ffmpeg מוריד מקטע אחרי מקטע, חיבור אחד."""
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg לא מותקן")
+    import subprocess
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-user_agent", USER_AGENT,
+         "-headers", "Referer: https://iframe.mediadelivery.net/\r\n",
+         "-i", playlist, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out)],
+        check=True, timeout=1800)
+
+
+# ================================================================ עבודה
+
+async def sync_outline(exam: str) -> int:
+    """מעדכן את רשימת הנושאים של קורס. הדף ציבורי — לא צריך התחברות."""
+    slug = COURSES.get(exam)
+    if not slug:
+        return 0
+    page = await _get(f"{BASE}/courses/{slug}/")
+    if not page:
+        return 0
+    added = 0
+    with db.get_conn() as conn:
+        for pos, item in enumerate(parse_outline(page, slug)):
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO tutor_rg_items (exam, kind, url, lesson, title, "
+                "position) VALUES (?, 'video', ?, ?, ?, ?)",
+                (exam, item["url"], item["lesson"], item["title"], pos))
+            added += cur.rowcount
+    return added
+
+
+def _next_item() -> Optional[dict]:
+    exams = {e["code"]: e for e in tutor.exams(only_active=True)}
+    order = sorted(
+        (e for e in exams.values() if e["code"] in COURSES),
+        key=lambda e: (not e["target"], tutor._exam_day(e)[0] or datetime.max.date(),
+                       e["position"]))
+    for e in order:
+        row = tutor._one(
+            "SELECT * FROM tutor_rg_items WHERE exam = ? AND state = 'new' "
+            "ORDER BY (kind != 'booklet'), position, id LIMIT 1", (e["code"],))
+        if row:
+            return row
+    return None
+
+
+def _finish(item_id: int, state: str, note: str = "") -> None:
+    tutor._exec(
+        "UPDATE tutor_rg_items SET state = ?, note = ?, done_at = ?, "
+        "attempts = attempts + 1 WHERE id = ?",
+        (state, note[:300], tutor._now().isoformat(), item_id))
+
+
+async def _process_booklet(item: dict) -> str:
+    base = item["url"].rsplit("/", 1)[0] + "/files/mobile/"
+    images = []
+    for n in range(1, MAX_BOOKLET_PAGES + 1):
+        data = await _get(f"{base}{n}.jpg", cookie=True, binary=True)
+        if not data:
+            break
+        images.append((data, "image/jpeg"))
+    if not images:
+        return "אין עמודים"
+    text = await tutor.ocr_images(images)
+    exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (item["exam"],))
+    unit_id, is_new = tutor.save_unit(item["exam"], item["title"], "booklet", text,
+                                      source=item["url"])
+    if is_new:
+        unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
+        await tutor.extract_booklet_questions(exam, unit_id, text)
+        await tutor.generate_questions(exam, unit)
+    return f"{len(images)} עמודים"
+
+
+async def _process_video(item: dict) -> str:
+    page = await _get(item["url"], cookie=True)
+    if page is None:
+        return "skipped:הדף לא קיים"
+    if not is_logged_in(page):
+        raise SessionExpired()
+
+    # חוברת התרגילים של השיעור נרשמת כפריט נפרד, פעם אחת
+    booklet = find_questions_booklet(page)
+    if booklet:
+        tutor._exec(
+            "INSERT OR IGNORE INTO tutor_rg_items (exam, kind, url, lesson, title, position) "
+            "VALUES (?, 'booklet', ?, ?, ?, ?)",
+            (item["exam"], booklet, item["lesson"],
+             f"חוברת תרגילים — {item['lesson']}", item["position"]))
+
+    video = find_video(page)
+    if not video:
+        return "skipped:אין סרטון בדף"
+    embed = await _get(f"https://iframe.mediadelivery.net/embed/{video[0]}/{video[1]}")
+    info = embed_info(embed or "")
+    if info["drm"]:
+        return "skipped:הסרטון מוגן ב-DRM"
+    if not info["playlist"]:
+        return "skipped:לא נמצא playlist"
+    master = await _get(info["playlist"])
+    variant = lowest_variant(master or "", info["playlist"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        audio = Path(tmp) / "lesson.mp3"
+        await asyncio.to_thread(_download_audio, variant, audio)
+        text = await tutor.transcribe_audio(audio.read_bytes())
+    if len(text.strip()) < 100:
+        return "failed:תמלול ריק"
+    exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (item["exam"],))
+    unit_id, is_new = tutor.save_unit(item["exam"], item["title"], "transcript", text,
+                                      source=item["url"])
+    if is_new and QUESTIONS_PER_VIDEO > 0:
+        unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
+        await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
+    return f"{len(text)} תווים"
+
+
+def _in_window(now: datetime) -> bool:
+    start, end = (tuple(map(int, p.split(":"))) for p in HOURS.split("-"))
+    t = (now.hour, now.minute)
+    return start <= t <= end if start <= end else (t >= start or t <= end)
+
+
+async def tick(notify, now: Optional[datetime] = None, force: bool = False) -> str:
+    """
+    ריצה אחת = פריט אחד לכל היותר. נקראת מהמתזמן כל רבע שעה.
+    notify(text) שולח הודעה לרון — רק כשצריך ממנו משהו.
+    """
+    now = now or tutor._now()
+    if not ENABLED:
+        return "כבוי"
+    if kv_get("rg_paused"):
+        return "מושהה: " + kv_get("rg_paused")
+    if not force and not _in_window(now):
+        return "מחוץ לשעות"
+    if not kv_get("rg_cookie"):
+        return "אין התחברות"
+    today = now.date().isoformat()
+    done_today = tutor._one(
+        "SELECT COUNT(*) AS n FROM tutor_rg_items WHERE kind = 'video' AND done_at >= ? "
+        "AND state = 'done'", (today,))["n"]
+    if done_today >= MAX_PER_DAY:
+        return "הגענו לתקרה היומית"
+
+    item = None
+    try:
+        if kv_get("rg_synced") != today:
+            for exam in COURSES:
+                await sync_outline(exam)
+            kv_set("rg_synced", today)
+        item = _next_item()
+        if item is None:
+            return "אין מה להוריד"
+        result = await (_process_booklet(item) if item["kind"] == "booklet"
+                        else _process_video(item))
+    except SessionExpired:
+        kv_set("rg_cookie", None)
+        await notify(
+            "📚 ההתחברות לאתר הקורסים פגה, אז הפסקתי לקלוט שיעורים. התחבר לאתר "
+            "בדפדפן ושלח לי עוגייה חדשה בפקודה /rgcookie (ההסבר ב-/rghelp).")
+        return "ההתחברות פגה"
+    except Blocked as exc:
+        kv_set("rg_paused", f"האתר חסם ({exc})")
+        await notify(
+            f"📚 אתר הקורסים החזיר חסימה ({exc}), אז עצרתי לגמרי את קליטת השיעורים "
+            "כדי לא להעמיס עליו. כשתרצה לחדש: 'תמשיכי לקלוט שיעורים'.")
+        return "נחסם"
+    except Exception as exc:
+        logger.exception("קליטת פריט נכשלה")
+        if item:
+            gave_up = item["attempts"] + 1 >= 3
+            tutor._exec("UPDATE tutor_rg_items SET attempts = attempts + 1, note = ?, "
+                        "state = ? WHERE id = ?",
+                        (str(exc)[:300], "failed" if gave_up else "new", item["id"]))
+        return f"שגיאה: {exc}"
+
+    state, note = "done", result
+    for prefix in ("skipped", "failed"):
+        if result.startswith(prefix + ":"):
+            state, note = prefix, result[len(prefix) + 1:]
+    _finish(item["id"], state, note)
+    return f"{state}: {item['title']}"
+
+
+# ================================================================ מול רון
+
+HELP = (
+    "כדי שאוכל לקלוט את השיעורים מהאתר של רגב גוטמן אני צריכה את עוגיית "
+    "ההתחברות שלך (בלי סיסמה):\n"
+    "1. התחבר לאתר ב-Chrome במחשב.\n"
+    "2. F12 ← לשונית Application ← Cookies ← www.regevgutman.co.il\n"
+    "3. מצא את השורה ששמה מתחיל ב-wordpress_logged_in_ והעתק את השם ואת הערך.\n"
+    "4. שלח לי: /rgcookie שם=ערך\n"
+    "ההודעה תימחק מהצ'אט מיד אחרי שאשמור. העוגייה תקפה בערך שבועיים; כשתפוג "
+    "אבקש חדשה."
+)
+
+
+def set_cookie(raw: str) -> str:
+    value = raw.strip().strip('"')
+    if "wordpress_logged_in_" not in value or "=" not in value:
+        return ("זו לא נראית עוגיית התחברות. צריך את העוגייה ששמה מתחיל "
+                "ב-wordpress_logged_in_, בצורה שם=ערך. /rghelp להסבר.")
+    kv_set("rg_cookie", value)
+    kv_set("rg_paused", None)
+    return ("נשמר. אתחיל לקלוט שיעורים בלילה, בקצב איטי. "
+            "'מה מצב קליטת השיעורים' יראה לך את ההתקדמות.")
+
+
+def status_text() -> str:
+    lines = ["📥 קליטה מהאתר של רגב גוטמן"]
+    if not ENABLED:
+        lines.append("כבויה (RG_ENABLED=0)")
+    elif kv_get("rg_paused"):
+        lines.append("מושהית — " + kv_get("rg_paused"))
+    elif not kv_get("rg_cookie"):
+        lines.append("ממתינה להתחברות — /rghelp")
+    else:
+        lines.append(f"פעילה, בשעות {HOURS}, עד {MAX_PER_DAY} סרטונים בלילה")
+    for exam, slug in COURSES.items():
+        e = tutor._one("SELECT name FROM tutor_exams WHERE code = ?", (exam,))
+        rows = {r["state"]: r["n"] for r in tutor._rows(
+            "SELECT state, COUNT(*) AS n FROM tutor_rg_items WHERE exam = ? AND "
+            "kind = 'video' GROUP BY state", (exam,))}
+        total = sum(rows.values())
+        if not total:
+            lines.append(f"{e['name'] if e else exam}: עוד לא נסרק")
+            continue
+        books = tutor._one(
+            "SELECT COUNT(*) AS n FROM tutor_rg_items WHERE exam = ? AND kind = 'booklet' "
+            "AND state = 'done'", (exam,))["n"]
+        line = f"{e['name'] if e else exam}: {rows.get('done', 0)}/{total} סרטונים, {books} חוברות"
+        extra = rows.get("skipped", 0) + rows.get("failed", 0)
+        if extra:
+            line += f" ({extra} דולגו או נכשלו)"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def study_source(action: str = "status") -> str:
+    """מצב קליטת השיעורים מהאתר, השהיה, חידוש."""
+    if action == "pause":
+        kv_set("rg_paused", "לבקשתך")
+        return "השהיתי את קליטת השיעורים."
+    if action == "resume":
+        kv_set("rg_paused", None)
+        return "חידשתי. " + status_text()
+    if action == "retry_failed":
+        tutor._exec("UPDATE tutor_rg_items SET state = 'new', attempts = 0 "
+                    "WHERE state = 'failed'")
+        return "הפריטים שנכשלו חזרו לתור."
+    return status_text()
+
+
+TOOLS = [tutor._fn("study_source", (
+    "קליטת השיעורים והחוברות מאתר הקורסים (רגב גוטמן): מצב ההתקדמות, השהיה, "
+    "חידוש, או ניסיון חוזר לפריטים שנכשלו."), {
+    "action": {"type": "string",
+               "enum": ["status", "pause", "resume", "retry_failed"]},
+})]
+READ_EXECUTORS = {"study_source": study_source}
+READ = set(READ_EXECUTORS)
+
+
+def register() -> None:
+    init_tables()
+    from app import agent
+    for name, fn in READ_EXECUTORS.items():
+        agent.set_read_executor(name, fn)

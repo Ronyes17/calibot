@@ -38,6 +38,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlparse
 from zoneinfo import ZoneInfo
 
 from app import db
@@ -186,6 +187,8 @@ def register(owner_chat_id) -> None:
     from app import agent
     for name, fn in READ_EXECUTORS.items():
         agent.set_read_executor(name, fn)
+    from app import tutor_rg
+    tutor_rg.register()
 
 
 # ================================================================ עזרים
@@ -548,13 +551,13 @@ EXTRACT_PROMPT = (
 GENERATE_PROMPT = (
     "אתה כותב שאלות תרגול לבחינת הרישוי של {body} בנושא {exam}. הבחינה "
     "אמריקאית. לפי חומר הלימוד שלמטה כתוב {n} שאלות אמריקאיות בעברית, ברמת "
-    "הבחינה: רובן דורשות הבנה או חישוב ולא שינון, עם 4 תשובות שרק אחת מהן "
+    "הבחינה: רובן דורשות הבנה או חישוב ולא שינון, עם {k} תשובות שרק אחת מהן "
     "נכונה, ומסיחים שמייצגים טעויות נפוצות. כל שאלה עומדת בפני עצמה (בלי "
     "'לפי הסרטון' או 'כפי שראינו') ומתבססת רק על מה שמופיע בחומר.\n"
     "{avoid}"
     "החזר JSON בלבד — רשימה של אובייקטים:\n"
-    '{{"topic": "נושא קצר", "stem": "השאלה", "options": ["א", "ב", "ג", "ד"], '
-    '"correct": אינדקס התשובה הנכונה 0-3, "explanation": "הסבר קצר למה היא '
+    '{{"topic": "נושא קצר", "stem": "השאלה", "options": [{k} תשובות], '
+    '"correct": אינדקס התשובה הנכונה (מתחיל ב-0), "explanation": "הסבר קצר למה היא '
     'נכונה ולמה האחרות לא", "calc": "ביטוי חשבוני שמחשב את התשובה, למשל '
     '(100*1.05**3) — רק כשהתשובה הנכונה היא מספר אחד; אחרת null"}}\n\n'
     "חומר הלימוד:\n"
@@ -564,6 +567,103 @@ SOLVE_PROMPT = (
     "פתור את השאלה האמריקאית הבאה מבחינת רישוי בנושא {exam}. חשוב צעד אחר "
     "צעד, ובשורה האחרונה כתוב רק: תשובה: <מספר התשובה 1-{n}>\n\n{stem}\n\n{options}"
 )
+
+
+def option_count(exam: dict) -> int:
+    """בבחינות רשות ניירות ערך יש חמש תשובות (א-ה); בשאר ארבע."""
+    return 5 if "ניירות ערך" in (exam.get("body") or "") else 4
+
+
+PAST_EXAM_PROMPT = (
+    "זה טקסט של שאלון בחינת רישוי רשמי בנושא {exam}. חלץ את השאלות האמריקאיות "
+    "שבקטע, מילה במילה. התשובה הנכונה לכל שאלה נקבעת רק לפי מפתח התשובות "
+    "שמופיע למטה (או לפי הערה מפורשת בשאלון, כמו 'התשובה הנכונה היא תמיד א'). "
+    "אם אין לשאלה תשובה במפתח — correct הוא null. אל תפתור בעצמך.\n"
+    "החזר JSON בלבד — רשימה של אובייקטים:\n"
+    '{{"number": מספר השאלה, "topic": "נושא קצר", "stem": "נוסח השאלה המלא כולל '
+    'נתונים", "options": ["...", "..."], "correct": אינדקס מ-0 או null}}\n\n'
+    "מפתח התשובות / סוף השאלון:\n{key}\n\nהקטע:\n{part}"
+)
+
+
+async def extract_past_exam(exam: dict, unit_id: int, content: str) -> tuple[int, int]:
+    """שאלות מבחינת עבר רשמית. מחזיר (נשמרו, דולגו בלי תשובה במפתח)."""
+    key = content[-2500:]
+    saved = skipped = 0
+    seen = set()
+    for part in _chunks(content, 7000):
+        data = _parse_json(await _llm(
+            PAST_EXAM_PROMPT.format(exam=exam["name"], key=key, part=part),
+            max_tokens=8000))
+        for item in data if isinstance(data, list) else []:
+            try:
+                stem = str(item["stem"]).strip()
+                options = [str(o).strip() for o in item["options"]]
+            except (KeyError, TypeError):
+                continue
+            if len(stem) < 15 or not 3 <= len(options) <= 5 or stem[:80] in seen:
+                continue
+            seen.add(stem[:80])
+            correct = item.get("correct")
+            if not isinstance(correct, int) or not 0 <= correct < len(options):
+                skipped += 1
+                continue
+            _exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
+                  "options, correct, verified, created_at) "
+                  "VALUES (?, ?, ?, 'mcq', 'past_exam', ?, ?, ?, 'official', ?)",
+                  (exam["code"], unit_id, str(item.get("topic") or "")[:80], stem,
+                   json.dumps(options, ensure_ascii=False), correct, _now().isoformat()))
+            saved += 1
+    return saved, skipped
+
+
+URL_DOMAINS = tuple(d.strip() for d in os.getenv(
+    "STUDY_URL_DOMAINS", "isa.gov.il").split(",") if d.strip())
+
+
+async def _url_ingest(chat_id: int, url: str, exam: dict) -> None:
+    import httpx
+    from app.services.telegram import send_telegram_message
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+        if resp.status_code != 200 or not resp.content.startswith(b"%PDF"):
+            await send_telegram_message(
+                chat_id, f"לא הצלחתי להוריד PDF מהקישור (סטטוס {resp.status_code}).")
+            return
+        if len(resp.content) > MAX_FILE_BYTES:
+            await send_telegram_message(chat_id, "הקובץ גדול מדי.")
+            return
+        text, images = await asyncio.to_thread(pdf_pages, resp.content)
+        if images:
+            text = await ocr_images(images)
+        title = "בחינת עבר — " + unquote(urlparse(url).path.rsplit("/", 1)[-1])
+        unit_id, is_new = save_unit(exam["code"], title, "past_exam", text, source=url)
+        if not is_new:
+            await send_telegram_message(chat_id, "הבחינה הזאת כבר קיימת אצלי.")
+            return
+        saved, skipped = await extract_past_exam(exam, unit_id, text)
+        msg = f"📚 {exam['name']}: נקלטה בחינת עבר, {saved} שאלות עם תשובה רשמית."
+        if skipped:
+            msg += f" {skipped} שאלות דולגו כי לא מצאתי להן תשובה במפתח."
+        await send_telegram_message(chat_id, msg)
+    except Exception as exc:
+        logger.exception("קליטת בחינת עבר נכשלה")
+        await send_telegram_message(chat_id, f"קליטת הבחינה נכשלה: {exc}")
+
+
+async def study_add_url(url: str, exam: str) -> str:
+    """קולט בחינת עבר רשמית (PDF) מקישור ציבורי."""
+    e = resolve_exam(exam)
+    if e is None:
+        return f"לא מכירה בחינה בשם '{exam}'."
+    host = (urlparse(url).hostname or "").lower()
+    if urlparse(url).scheme != "https" or not any(
+            host == d or host.endswith("." + d) for d in URL_DOMAINS):
+        return ("אני קולטת בחינות עבר רק מהמאגר הרשמי (" + ", ".join(URL_DOMAINS)
+                + "). קובץ ממקור אחר רון יכול לשלוח לי ישירות.")
+    _spawn(_url_ingest(_owner, url, e))
+    return "התחלתי לקלוט את הבחינה ברקע. הודעה תגיע כשזה מוכן."
 
 
 async def extract_booklet_questions(exam: dict, unit_id: int, content: str) -> int:
@@ -606,7 +706,8 @@ async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT
         avoid = ("אל תחזור על שאלות שכבר קיימות:\n"
                  + "\n".join(f"- {q['stem'][:120]}" for q in existing[-30:]) + "\n")
     data = _parse_json(await _llm(
-        GENERATE_PROMPT.format(body=exam["body"], exam=exam["name"], n=n, avoid=avoid)
+        GENERATE_PROMPT.format(body=exam["body"], exam=exam["name"], n=n, avoid=avoid,
+                               k=option_count(exam))
         + unit["content"][:60_000], max_tokens=8000))
     saved = 0
     for item in data if isinstance(data, list) else []:
@@ -800,6 +901,8 @@ def _question_text(q: dict) -> str:
         head += f" · {q['topic']}"
     if q["origin"] == "booklet":
         head += f"\n📖 תרגיל מהחוברת: {unit.get('title', '')}"
+    elif q["origin"] == "past_exam":
+        head += "\n🏛 מבחינת עבר של הרשות"
     body = q["stem"]
     options = json.loads(q["options"]) if q.get("options") else None
     if options:
@@ -1321,6 +1424,7 @@ READ_EXECUTORS = {
     "study_set_exam": study_set_exam,
     "study_generate": study_generate,
     "study_add_material": study_add_material,
+    "study_add_url": study_add_url,
 }
 READ = set(READ_EXECUTORS)
 
@@ -1372,4 +1476,11 @@ TOOLS = [
         "file": {"type": "string", "description": "שם הקובץ בדרייב או מזהה"},
         "exam": _EXAM,
     }, ["file"]),
+    _fn("study_add_url", (
+        "קולט בחינת עבר רשמית של רשות ניירות ערך מקישור ישיר ל-PDF באתר "
+        "isa.gov.il, עם התשובות הרשמיות. כדי למצוא קישורים השתמש ב-web_search "
+        "(למשל 'isa.gov.il שאלון בחינה בכלכלה pdf'). קרא לכלי פעם אחת לכל קובץ."), {
+        "url": {"type": "string", "description": "קישור https ישיר לקובץ PDF"},
+        "exam": _EXAM,
+    }, ["url", "exam"]),
 ]
