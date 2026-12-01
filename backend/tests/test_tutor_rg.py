@@ -246,3 +246,15 @@ def test_run_now_ignores_the_window_but_not_the_pause(monkeypatch):
     assert run(tutor_rg.tick(notify, noon, force=True)).startswith("done")
     tutor_rg.kv_set("rg_paused", "לבקשתך")
     assert run(tutor_rg.tick(notify, noon, force=True)).startswith("מושהה")
+
+
+def test_free_sample_lesson_goes_last():
+    page = '''
+    <a href="/courses/economics-isa/lessons/economics-isa-10/">צפיה בשיעור לדוגמה &gt;</a>
+    <a href="/courses/economics-isa/lessons/economics-isa-10/topic/s1/">תחרות משוכללת</a>
+    <a href="/courses/economics-isa/lessons/economics-isa-1/">גשו לשיעור</a>
+    <a href="/courses/economics-isa/lessons/economics-isa-1/topic/a/">עקומת תמורה</a>
+    <a href="/courses/economics-isa/lessons/economics-isa-2/topic/b/">עלויות</a>
+    '''
+    assert [i["title"] for i in tutor_rg.parse_outline(page, "economics-isa")] == \
+        ["עקומת תמורה", "עלויות", "תחרות משוכללת"]

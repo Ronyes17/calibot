@@ -102,10 +102,12 @@ def _clean(text: str) -> str:
 def parse_outline(page: str, slug: str) -> list[dict]:
     """רשימת הנושאים של קורס מדף הקורס, לפי סדר ההופעה."""
     prefix = f"/courses/{slug}/lessons/"
-    items, seen = [], set()
+    items, seen, samples = [], set(), set()
     for m in re.finditer(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S):
         href = m.group(1).split("#")[0]
         path = unquote(urlparse(href).path)
+        if prefix in path and "/topic/" not in path and "לדוגמה" in _clean(m.group(2)):
+            samples.add(path.split(prefix, 1)[1].strip("/"))
         if prefix not in path or "/topic/" not in path:
             continue
         url = urljoin(BASE + "/", href)
@@ -117,6 +119,9 @@ def parse_outline(page: str, slug: str) -> list[dict]:
         seen.add(url)
         items.append({"url": url, "title": title[:200],
                       "lesson": path.split(prefix, 1)[1].split("/", 1)[0]})
+    # שיעור הדוגמה החינמי מוצג בראש הדף, לפני שיעור 1. לומדים לפי סדר
+    # הקורס, אז הוא עובר לסוף (sort יציב: שאר הסדר נשמר).
+    items.sort(key=lambda i: i["lesson"] in samples)
     return items
 
 
@@ -213,11 +218,14 @@ async def sync_outline(exam: str) -> int:
     added = 0
     with db.get_conn() as conn:
         for pos, item in enumerate(parse_outline(page, slug)):
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO tutor_rg_items (exam, kind, url, lesson, title, "
-                "position) VALUES (?, 'video', ?, ?, ?, ?)",
+            known = conn.execute("SELECT 1 FROM tutor_rg_items WHERE url = ?",
+                                 (item["url"],)).fetchone()
+            conn.execute(
+                "INSERT INTO tutor_rg_items (exam, kind, url, lesson, title, position) "
+                "VALUES (?, 'video', ?, ?, ?, ?) "
+                "ON CONFLICT(url) DO UPDATE SET position = excluded.position",
                 (exam, item["url"], item["lesson"], item["title"], pos))
-            added += cur.rowcount
+            added += 0 if known else 1
     return added
 
 
