@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""
+קולט שיעור אחד מאתר הקורסים — מהמחשב הביתי של רון.
+
+למה מהמחשב: חומת האש של האתר חוסמת גישה אוטומטית מכתובת השרת (403),
+אבל מהחיבור הביתי של רון האתר נפתח רגיל. הסקריפט הזה פונה לאתר מה-IP
+הביתי ועם העוגייה של רון (אותה גישה שיש לו בדפדפן — בלי להתחזות ובלי
+לעקוף שום הגנה), מוריד סרטון אחד או חוברת אחת, ושולח את הקובץ לשרת של
+ניקול. השרת מתמלל, קורא ומכין שאלות; מפתחות ה-API נשארים בשרת בלבד.
+
+הרצה: פעם אחת = פריט אחד, ואז יוצא. Windows Task Scheduler מריץ אותו
+כל 20 דקות בין 19:00 ל-02:00 (ההתקנה: tools/rg_local_setup.ps1).
+
+קונפיגורציה (משתני סביבה או backend/tools/rg_local.env ליד הסקריפט):
+  NIKOL_URL           כתובת השרת, למשל https://nikol-assistant.duckdns.org
+  STUDY_UPLOAD_TOKEN  אותו טוקן שמוגדר בשרת (.env)
+  RG_COOKIE           שורת העוגייה: wordpress_logged_in_...=...
+  RG_LOCAL_HOURS      ברירת מחדל 19:00-02:00
+  RG_COURSES          economics=economics-isa,accounting=full-accounting-isa-2,
+                      finance=full-finance-isa
+  RG_MAX_PER_RUN_DAY  תקרת סרטונים ליממה (ברירת מחדל 25)
+  RG_DELAY_SEC        השהיה בין בקשות (ברירת מחדל 8)
+
+דורש: Python 3.10+, httpx, ffmpeg ב-PATH. את הפענוח (מבנה הדף, הנגן,
+החוברת) מייבאים מ-app.tutor_rg כדי לא לשכפל קוד.
+"""
+
+import datetime as dt
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+# מאפשר "from app import tutor_rg" כשרצים מתוך backend/tools
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+STATE_DIR = Path(__file__).resolve().parent
+
+
+def load_env() -> None:
+    env_file = STATE_DIR / "rg_local.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+
+
+def in_window(hours: str) -> bool:
+    start_s, end_s = hours.split("-")
+    now = dt.datetime.now().time()
+    start = dt.time(*map(int, start_s.split(":")))
+    end = dt.time(*map(int, end_s.split(":")))
+    return start <= now <= end if start <= end else (now >= start or now <= end)
+
+
+def main() -> int:
+    load_env()
+    import httpx
+    from app import tutor_rg as rg
+
+    base = os.environ.get("NIKOL_URL", "").rstrip("/")
+    token = os.environ.get("STUDY_UPLOAD_TOKEN", "")
+    cookie = os.environ.get("RG_COOKIE", "")
+    hours = os.environ.get("RG_LOCAL_HOURS", "19:00-02:00")
+    delay = float(os.environ.get("RG_DELAY_SEC", "8"))
+    max_day = int(os.environ.get("RG_MAX_PER_RUN_DAY", "25"))
+    courses = dict(p.split("=", 1) for p in os.environ.get(
+        "RG_COURSES",
+        "economics=economics-isa,accounting=full-accounting-isa-2,finance=full-finance-isa"
+    ).split(",") if "=" in p)
+
+    if not (base and token and cookie):
+        log("חסרה קונפיגורציה (NIKOL_URL / STUDY_UPLOAD_TOKEN / RG_COOKIE).")
+        return 2
+    if not in_window(hours):
+        log(f"מחוץ לשעות {hours} — יוצא.")
+        return 0
+    if not shutil.which("ffmpeg"):
+        log("ffmpeg לא נמצא ב-PATH. התקן ffmpeg והוסף אותו ל-PATH.")
+        return 2
+
+    # תקרה יומית מקומית
+    counter = STATE_DIR / "rg_count.txt"
+    today = dt.date.today().isoformat()
+    used = 0
+    if counter.exists():
+        d, _, n = counter.read_text().partition(":")
+        if d == today:
+            used = int(n or 0)
+    if used >= max_day:
+        log("הגעתי לתקרה היומית — יוצא.")
+        return 0
+
+    ua = {"User-Agent": rg.USER_AGENT}
+    site = httpx.Client(timeout=60.0, follow_redirects=True,
+                        headers={**ua, "Cookie": cookie})
+    api = httpx.Client(timeout=120.0, headers={**ua})
+
+    # מה כבר עובד בשרת
+    try:
+        done = set(api.get(f"{base}/study/rg/done", params={"token": token}).json()["done"])
+    except Exception as exc:
+        log(f"לא הצלחתי לשאול את השרת מה כבר נקלט: {exc}")
+        return 1
+
+    # הפריט הבא: לפי סדר הקורסים, ובתוך קורס לפי סדר הדף
+    item = None
+    for exam, slug in courses.items():
+        try:
+            page = site.get(f"{rg.BASE}/courses/{slug}/")
+        except Exception as exc:
+            log(f"קריאת דף הקורס {slug} נכשלה: {exc}")
+            continue
+        if page.status_code in (403, 429, 503):
+            log(f"האתר חסם ({page.status_code}) — יוצא בלי לנסות שוב.")
+            return 3
+        for topic in rg.parse_outline(page.text, slug):
+            if topic["url"] not in done:
+                item = {"exam": exam, **topic}
+                break
+        if item:
+            break
+    if not item:
+        log("אין מה לקלוט — הכול עודכן.")
+        return 0
+
+    log(f"פריט: {item['title']} ({item['exam']})")
+    try:
+        topic = site.get(item["url"])
+        if topic.status_code in (403, 429, 503):
+            log(f"האתר חסם ({topic.status_code}) — יוצא.")
+            return 3
+        html = topic.text
+        if not rg.is_logged_in(html):
+            log("לא מחובר — העוגייה כנראה פגה. רענן אותה (RG_COOKIE).")
+            return 4
+
+        # חוברת תרגילים של השיעור — אם יש, נקלטת גם היא (כפריט נפרד בהמשך)
+        booklet = rg.find_questions_booklet(html)
+        kind, files, upload_url = None, [], None
+
+        if booklet and booklet not in done:
+            kind, upload_url = "booklet", booklet
+            base_img = booklet.rsplit("/", 1)[0] + "/files/mobile/"
+            for n in range(1, 121):
+                r = site.get(f"{base_img}{n}.jpg")
+                if r.status_code == 404:
+                    break
+                if r.status_code in (403, 429, 503):
+                    log(f"האתר חסם ({r.status_code}) — יוצא.")
+                    return 3
+                files.append(("files", (f"{n}.jpg", r.content, "image/jpeg")))
+                _sleep(delay)
+            title = f"חוברת תרגילים — {item['lesson']}"
+        else:
+            video = rg.find_video(html)
+            if not video:
+                log("אין סרטון בדף — מסמן כנקלט ומדלג.")
+                _mark(api, base, token, item, "video", [])
+                return 0
+            embed = site.get(
+                f"https://iframe.mediadelivery.net/embed/{video[0]}/{video[1]}",
+                headers={"Referer": "https://iframe.mediadelivery.net/"})
+            info = rg.embed_info(embed.text)
+            if info["drm"] or not info["playlist"]:
+                log("סרטון מוגן או בלי playlist — מדלג.")
+                _mark(api, base, token, item, "video", [])
+                return 0
+            master = site.get(info["playlist"])
+            variant = rg.lowest_variant(master.text, info["playlist"])
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "a.mp3"
+                _ffmpeg(variant, out)
+                kind, upload_url, title = "video", item["url"], item["title"]
+                files = [("files", ("a.mp3", out.read_bytes(), "audio/mpeg"))]
+
+        log(f"מעלה לשרת ({kind}, {len(files)} קבצים)…")
+        resp = api.post(
+            f"{base}/study/rg/upload",
+            headers={"X-Study-Token": token},
+            data={"exam": item["exam"], "kind": kind, "url": upload_url,
+                  "lesson": item["lesson"], "title": title},
+            files=files or [("files", ("none", b"", "application/octet-stream"))],
+        )
+        resp.raise_for_status()
+        log(f"נקלט: {resp.json().get('result')}")
+        if kind == "video":
+            counter.write_text(f"{today}:{used + 1}")
+    except Exception as exc:
+        log(f"שגיאה: {exc}")
+        return 1
+    return 0
+
+
+def _sleep(sec: float) -> None:
+    import time
+    time.sleep(sec)
+
+
+def _ffmpeg(playlist: str, out: Path) -> None:
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-user_agent", "NikolStudyBot/1.0",
+         "-headers", "Referer: https://iframe.mediadelivery.net/\r\n",
+         "-i", playlist, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out)],
+        check=True, timeout=1800)
+
+
+def _mark(api, base, token, item, kind, files):
+    try:
+        api.post(f"{base}/study/rg/upload", headers={"X-Study-Token": token},
+                 data={"exam": item["exam"], "kind": kind, "url": item["url"],
+                       "lesson": item["lesson"], "title": item["title"]},
+                 files=[("files", ("none", b"", "application/octet-stream"))])
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,3 +28,7 @@ vertex-sa.json
 *-sa.json
 
 deploy/
+
+# מקומי בלבד — עוגייה וטוקן
+backend/tools/rg_local.env
+backend/tools/rg_count.txt
