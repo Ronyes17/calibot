@@ -437,6 +437,19 @@ async def study_source(action: str = "status") -> str:
     if action == "resume":
         kv_set("rg_paused", None)
         return "חידשתי. " + status_text()
+    if action == "run_now":
+        # פריט אחד עכשיו, מחוץ לשעות הלילה. שאר המגבלות (תקרה, השהיה, חסימה) בתוקף.
+        from app.services.telegram import send_telegram_message
+
+        async def job():
+            async def notify(text):
+                await send_telegram_message(tutor._owner, text)
+            result = await tick(notify, force=True)
+            await send_telegram_message(tutor._owner, f"📥 קליטה עכשיו — {result}")
+
+        tutor._spawn(job())
+        return ("התחלתי לקלוט פריט אחד מהאתר ברקע. זה לוקח כמה דקות (הורדה ותמלול); "
+                "הודעה תגיע כשזה מסתיים.")
     if action == "retry_failed":
         tutor._exec("UPDATE tutor_rg_items SET state = 'new', attempts = 0 "
                     "WHERE state = 'failed'")
@@ -446,9 +459,10 @@ async def study_source(action: str = "status") -> str:
 
 TOOLS = [tutor._fn("study_source", (
     "קליטת השיעורים והחוברות מאתר הקורסים (רגב גוטמן): מצב ההתקדמות, השהיה, "
-    "חידוש, או ניסיון חוזר לפריטים שנכשלו."), {
+    "חידוש, ניסיון חוזר לפריטים שנכשלו, או קליטה של פריט אחד מיד."), {
     "action": {"type": "string",
-               "enum": ["status", "pause", "resume", "retry_failed"]},
+               "enum": ["status", "pause", "resume", "retry_failed", "run_now"],
+               "description": "run_now = לקלוט פריט אחד מיד ('תקלטי שיעור עכשיו')"},
 })]
 READ_EXECUTORS = {"study_source": study_source}
 READ = set(READ_EXECUTORS)

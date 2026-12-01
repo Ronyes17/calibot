@@ -231,3 +231,18 @@ def test_url_ingest_is_limited_to_the_official_bank():
 def test_isa_exams_get_five_options():
     assert tutor.option_count(tutor.resolve_exam("חשבונאות")) == 5
     assert tutor.option_count(tutor.resolve_exam("משכנתאות")) == 4
+
+
+def test_run_now_ignores_the_window_but_not_the_pause(monkeypatch):
+    fetched, notes, notify = wire(monkeypatch, {
+        "https://www.regevgutman.co.il/courses/economics-isa/": COURSE_PAGE,
+        TOPIC: TOPIC_PAGE.replace(f'<iframe src="{BOOK}"></iframe>', ""),
+        "https://iframe.mediadelivery.net/embed/660752/6476fc26-b83b-4e74-acb0-09d09f292449": EMBED,
+        "https://vz-969d48de-bd0.b-cdn.net/6476fc26-b83b-4e74-acb0-09d09f292449/playlist.m3u8": MASTER,
+    })
+    tutor_rg.kv_set("rg_cookie", COOKIE)
+    noon = NIGHT.replace(hour=12)
+    assert run(tutor_rg.tick(notify, noon)) == "מחוץ לשעות"
+    assert run(tutor_rg.tick(notify, noon, force=True)).startswith("done")
+    tutor_rg.kv_set("rg_paused", "לבקשתך")
+    assert run(tutor_rg.tick(notify, noon, force=True)).startswith("מושהה")
