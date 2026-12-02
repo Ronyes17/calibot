@@ -57,3 +57,32 @@ def test_ingest_booklet_bytes(monkeypatch):
     u = tutor._one("SELECT * FROM tutor_units")
     assert (u["exam"], u["kind"]) == ("accounting", "booklet")
     assert tutor_rg.done_urls() == [url]
+
+
+def test_processing_items_are_not_refetched_and_failures_requeue(monkeypatch):
+    url = "https://www.regevgutman.co.il/courses/economics-isa/lessons/l1/topic/x/"
+    tutor_rg.mark_processing("economics", "video", url, "l1", "x")
+    assert tutor_rg.done_urls() == [url]              # בעיבוד: לא להביא שוב
+
+    async def boom(raw):
+        raise RuntimeError("groq down")
+    monkeypatch.setattr(tutor, "transcribe_audio", boom)
+    run(tutor_rg._ingest_job("economics", "video", url, "l1", "x", [b"a"]))
+    assert tutor_rg.done_urls() == []                 # נכשל: חוזר לתור
+    assert tutor._one("SELECT state, attempts FROM tutor_rg_items")["attempts"] == 1
+
+    async def ok(raw):
+        return "תמלול תקין של השיעור. " * 10
+    async def fake_llm(p, max_tokens=4000):
+        return "[]"
+    monkeypatch.setattr(tutor, "transcribe_audio", ok)
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    tutor_rg.mark_processing("economics", "video", url, "l1", "x")
+    run(tutor_rg._ingest_job("economics", "video", url, "l1", "x", [b"a"]))
+    assert tutor._one("SELECT state FROM tutor_rg_items")["state"] == "done"
+
+
+def test_stuck_processing_is_requeued_on_startup():
+    tutor_rg.mark_processing("economics", "video", "u1", "l", "t")
+    tutor_rg.reset_stuck()
+    assert tutor_rg.done_urls() == []

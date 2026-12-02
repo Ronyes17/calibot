@@ -104,6 +104,9 @@ def main() -> int:
     ua = {"User-Agent": rg.USER_AGENT}
     site = httpx.Client(timeout=60.0, follow_redirects=True,
                         headers={**ua, "Cookie": cookie})
+    # דף הקורס ציבורי. בלי עוגייה הוא מסמן את שיעור הדוגמה החינמי, וכך
+    # parse_outline מעביר אותו לסוף והקליטה מתחילה משיעור 1.
+    anon = httpx.Client(timeout=60.0, follow_redirects=True, headers=ua)
     api = httpx.Client(timeout=120.0, headers={**ua})
 
     # מה כבר עובד בשרת
@@ -117,7 +120,7 @@ def main() -> int:
     item = None
     for exam, slug in courses.items():
         try:
-            page = site.get(f"{rg.BASE}/courses/{slug}/")
+            page = anon.get(f"{rg.BASE}/courses/{slug}/")
         except Exception as exc:
             log(f"קריאת דף הקורס {slug} נכשלה: {exc}")
             continue
@@ -195,7 +198,9 @@ def main() -> int:
             files=files or [("files", ("none", b"", "application/octet-stream"))],
         )
         resp.raise_for_status()
-        log(f"נקלט: {resp.json().get('result')}")
+        result = resp.json().get("result")
+        log("הועלה. השרת מתמלל ומכין שאלות ברקע." if result == "accepted"
+            else f"נקלט: {result}")
         if kind == "video":
             counter.write_text(f"{today}:{used + 1}")
     except Exception as exc:

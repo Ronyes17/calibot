@@ -428,8 +428,47 @@ async def ingest_booklet_bytes(exam_code, url, lesson, title, images):
 
 
 def done_urls():
+    """כתובות שהמחשב לא צריך להביא שוב: נקלטו, או בעיבוד כרגע."""
     return [r["url"] for r in tutor._rows(
-        "SELECT url FROM tutor_rg_items WHERE state = 'done'")]
+        "SELECT url FROM tutor_rg_items WHERE state IN ('done', 'processing')")]
+
+
+def mark_processing(exam, kind, url, lesson, title):
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO tutor_rg_items (exam, kind, url, lesson, title, state) "
+            "VALUES (?, ?, ?, ?, ?, 'processing') "
+            "ON CONFLICT(url) DO UPDATE SET state = 'processing'",
+            (exam, kind, url, lesson, title))
+
+
+async def _ingest_job(exam, kind, url, lesson, title, blobs):
+    try:
+        if kind == "video":
+            result = await ingest_video_bytes(exam, url, lesson, title, blobs[0])
+        else:
+            result = await ingest_booklet_bytes(exam, url, lesson, title, blobs)
+        row = tutor._one("SELECT state FROM tutor_rg_items WHERE url = ?", (url,))
+        if row and row["state"] != "done":      # למשל "תמלול ריק"
+            tutor._exec("UPDATE tutor_rg_items SET state = 'failed', note = ? "
+                        "WHERE url = ?", (str(result)[:300], url))
+        logger.info("קליטה מהמחשב: %s — %s", title, result)
+    except Exception as exc:
+        logger.exception("עיבוד העלאה מהמחשב נכשל")
+        # חוזר לתור: המחשב יביא אותו שוב בריצה הבאה (עד 3 ניסיונות)
+        tutor._exec(
+            "UPDATE tutor_rg_items SET attempts = attempts + 1, note = ?, "
+            "state = CASE WHEN attempts + 1 >= 3 THEN 'failed' ELSE 'new' END "
+            "WHERE url = ?", (str(exc)[:300], url))
+
+
+def spawn_ingest(exam, kind, url, lesson, title, blobs):
+    tutor._spawn(_ingest_job(exam, kind, url, lesson, title, blobs))
+
+
+def reset_stuck():
+    """בעלייה: פריט שנשאר 'processing' מהפעלה קודמת חוזר לתור."""
+    tutor._exec("UPDATE tutor_rg_items SET state = 'new' WHERE state = 'processing'")
 
 
 # ================================================================ מול רון
@@ -530,6 +569,7 @@ READ = set(READ_EXECUTORS)
 
 def register() -> None:
     init_tables()
+    reset_stuck()
     from app import agent
     for name, fn in READ_EXECUTORS.items():
         agent.set_read_executor(name, fn)
