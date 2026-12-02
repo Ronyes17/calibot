@@ -38,6 +38,7 @@ from urllib.parse import urljoin, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 STATE_DIR = Path(__file__).resolve().parent
+_nothing_left = False
 
 
 def load_env() -> None:
@@ -81,7 +82,7 @@ def main() -> int:
     if not (base and token and cookie):
         log("חסרה קונפיגורציה (NIKOL_URL / STUDY_UPLOAD_TOKEN / RG_COOKIE).")
         return 2
-    if not in_window(hours):
+    if not os.environ.get("RG_IGNORE_WINDOW") and not in_window(hours):
         log(f"מחוץ לשעות {hours} — יוצא.")
         return 0
     if not shutil.which("ffmpeg"):
@@ -130,6 +131,8 @@ def main() -> int:
         if item:
             break
     if not item:
+        global _nothing_left
+        _nothing_left = True
         log("אין מה לקלוט — הכול עודכן.")
         return 0
 
@@ -225,5 +228,41 @@ def _mark(api, base, token, item, kind, files):
         pass
 
 
+def _loop() -> int:
+    """
+    מצב "למד כל עוד המחשב דלוק": מתעלם מחלון השעות, קולט פריט אחר פריט עם
+    השהיה, עד שאין עוד מה לקלוט, שהאתר חוסם, או שעוצרים עם Ctrl+C.
+    מיועד להרצה ידנית כשרון יושב מול המחשב.
+    """
+    import time
+    os.environ["RG_IGNORE_WINDOW"] = "1"
+    log("מצב רציף: קולטת שיעורים כל עוד החלון פתוח. עצירה עם Ctrl+C.")
+    idle = 0
+    while True:
+        rc = main()
+        if rc == 3:
+            log("האתר חסם — עוצרת.")
+            return 3
+        if rc == 4:
+            log("העוגייה פגה — עוצרת.")
+            return 4
+        if rc == 2:
+            return 2
+        if rc == 0 and _nothing_left:
+            idle += 1
+            if idle >= 2:
+                log("אין עוד מה לקלוט כרגע — סיימתי.")
+                return 0
+        else:
+            idle = 0
+        try:
+            time.sleep(float(os.environ.get("RG_DELAY_SEC", "8")))
+        except KeyboardInterrupt:
+            log("נעצר ידנית.")
+            return 0
+
+
 if __name__ == "__main__":
+    if "--loop" in sys.argv or "--now" in sys.argv:
+        sys.exit(_loop())
     sys.exit(main())
