@@ -500,10 +500,11 @@ def status_text() -> str:
     lines = ["📥 קליטה מהאתר של רגב גוטמן"]
     if not ENABLED:
         lines.append("כבויה (RG_ENABLED=0)")
+    elif MODE == "local":
+        # במצב מקומי השרת לא פונה לאתר, אז השהיה ישנה של השרת לא רלוונטית
+        lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
     elif kv_get("rg_paused"):
         lines.append("מושהית — " + kv_get("rg_paused"))
-    elif MODE == "local":
-        lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
     elif not kv_get("rg_cookie"):
         lines.append("ממתינה להתחברות — /rghelp")
     else:
