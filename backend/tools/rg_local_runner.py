@@ -44,7 +44,7 @@ _nothing_left = False
 def load_env() -> None:
     env_file = STATE_DIR / "rg_local.env"
     if env_file.exists():
-        for line in env_file.read_text(encoding="utf-8").splitlines():
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
