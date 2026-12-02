@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 
 BASE = os.getenv("RG_BASE", "https://www.regevgutman.co.il").rstrip("/")
 ENABLED = os.getenv("RG_ENABLED", "1") != "0"
+MODE = os.getenv("RG_MODE", "server")          # server = השרת פונה לאתר; local = המחשב פונה
+UPLOAD_TOKEN = os.getenv("STUDY_UPLOAD_TOKEN", "")
+LOCAL_HOURS = os.getenv("RG_LOCAL_HOURS", "19:00-02:00")
 HOURS = os.getenv("RG_HOURS", "00:30-06:30")
 MAX_PER_DAY = int(os.getenv("RG_MAX_PER_DAY", 20))
 DELAY = float(os.getenv("RG_DELAY_SEC", 8))
@@ -329,6 +332,8 @@ async def tick(notify, now: Optional[datetime] = None, force: bool = False) -> s
     now = now or tutor._now()
     if not ENABLED:
         return "כבוי"
+    if MODE == "local":
+        return "מצב מקומי — הקליטה רצה מהמחשב"
     if kv_get("rg_paused"):
         return "מושהה: " + kv_get("rg_paused")
     if not force and not _in_window(now):
@@ -382,6 +387,51 @@ async def tick(notify, now: Optional[datetime] = None, force: bool = False) -> s
     return f"{state}: {item['title']}"
 
 
+# ================================================================ עיבוד מ-bytes (מצב מקומי)
+
+async def _register_done(exam, kind, url, lesson, title):
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO tutor_rg_items (exam, kind, url, lesson, title, state, done_at) "
+            "VALUES (?, ?, ?, ?, ?, 'done', ?) "
+            "ON CONFLICT(url) DO UPDATE SET state='done', done_at=excluded.done_at",
+            (exam, kind, url, lesson, title, tutor._now().isoformat()))
+
+
+async def ingest_video_bytes(exam_code, url, lesson, title, audio):
+    exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (exam_code,))
+    if not exam:
+        return f"בחינה לא מוכרת: {exam_code}"
+    text = await tutor.transcribe_audio(audio)
+    if len(text.strip()) < 100:
+        return "תמלול ריק"
+    unit_id, is_new = tutor.save_unit(exam_code, title, "transcript", text, source=url)
+    if is_new and QUESTIONS_PER_VIDEO > 0:
+        unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
+        await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
+    await _register_done(exam_code, "video", url, lesson, title)
+    return f"{len(text)} תווים"
+
+
+async def ingest_booklet_bytes(exam_code, url, lesson, title, images):
+    exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (exam_code,))
+    if not exam:
+        return f"בחינה לא מוכרת: {exam_code}"
+    text = await tutor.ocr_images([(d, "image/jpeg") for d in images])
+    unit_id, is_new = tutor.save_unit(exam_code, title, "booklet", text, source=url)
+    if is_new:
+        unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
+        await tutor.extract_booklet_questions(exam, unit_id, text)
+        await tutor.generate_questions(exam, unit)
+    await _register_done(exam_code, "booklet", url, lesson, title)
+    return f"{len(images)} עמודים"
+
+
+def done_urls():
+    return [r["url"] for r in tutor._rows(
+        "SELECT url FROM tutor_rg_items WHERE state = 'done'")]
+
+
 # ================================================================ מול רון
 
 HELP = (
@@ -413,6 +463,8 @@ def status_text() -> str:
         lines.append("כבויה (RG_ENABLED=0)")
     elif kv_get("rg_paused"):
         lines.append("מושהית — " + kv_get("rg_paused"))
+    elif MODE == "local":
+        lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
     elif not kv_get("rg_cookie"):
         lines.append("ממתינה להתחברות — /rghelp")
     else:

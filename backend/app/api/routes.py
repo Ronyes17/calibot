@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, UploadFile, File, Form, Header, HTTPException
 
 from app import agent
 from app import confirm
@@ -34,6 +34,48 @@ router = APIRouter()
 TZ = ZoneInfo("Asia/Jerusalem")
 
 calendar_service = GoogleCalendarService()
+
+
+@router.get("/study/rg/done")
+async def study_rg_done(token: str = ""):
+    """רשימת הכתובות שכבר עובדו — המחשב מדלג עליהן."""
+    from app import tutor_rg
+    if not tutor_rg.UPLOAD_TOKEN or token != tutor_rg.UPLOAD_TOKEN:
+        raise HTTPException(status_code=403, detail="bad token")
+    return {"done": tutor_rg.done_urls()}
+
+
+@router.post("/study/rg/upload")
+async def study_rg_upload(
+    x_study_token: str = Header(default=""),
+    exam: str = Form(...), kind: str = Form(...), url: str = Form(...),
+    lesson: str = Form(default=""), title: str = Form(default=""),
+    files: list[UploadFile] = File(default=[]),
+):
+    """
+    המחשב הביתי מעלה את מה שהוריד מהאתר. השרת מעבד (תמלול/OCR/שאלות),
+    כדי שמפתחות ה-API יישארו בשרת בלבד.
+    """
+    from app import tutor_rg
+    if not tutor_rg.UPLOAD_TOKEN or x_study_token != tutor_rg.UPLOAD_TOKEN:
+        raise HTTPException(status_code=403, detail="bad token")
+    blobs = [b for b in [await f.read() for f in files] if b]
+    try:
+        if not blobs:                     # המחשב מסמן פריט כ"דולג" (אין סרטון/DRM)
+            await tutor_rg._register_done(exam, kind, url, lesson, title)
+            return {"status": "ok", "result": "skipped"}
+        if kind == "video":
+            result = await tutor_rg.ingest_video_bytes(exam, url, lesson, title, blobs[0])
+        elif kind == "booklet":
+            result = await tutor_rg.ingest_booklet_bytes(exam, url, lesson, title, blobs)
+        else:
+            raise HTTPException(status_code=400, detail="bad kind")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("עיבוד העלאה מהמחשב נכשל")
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"status": "ok", "result": result}
 
 
 @router.get("/dashboard")
