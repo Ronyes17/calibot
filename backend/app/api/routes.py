@@ -60,22 +60,16 @@ async def study_rg_upload(
     if not tutor_rg.UPLOAD_TOKEN or x_study_token != tutor_rg.UPLOAD_TOKEN:
         raise HTTPException(status_code=403, detail="bad token")
     blobs = [b for b in [await f.read() for f in files] if b]
-    try:
-        if not blobs:                     # המחשב מסמן פריט כ"דולג" (אין סרטון/DRM)
-            await tutor_rg._register_done(exam, kind, url, lesson, title)
-            return {"status": "ok", "result": "skipped"}
-        if kind == "video":
-            result = await tutor_rg.ingest_video_bytes(exam, url, lesson, title, blobs[0])
-        elif kind == "booklet":
-            result = await tutor_rg.ingest_booklet_bytes(exam, url, lesson, title, blobs)
-        else:
-            raise HTTPException(status_code=400, detail="bad kind")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("עיבוד העלאה מהמחשב נכשל")
-        raise HTTPException(status_code=500, detail=str(exc))
-    return {"status": "ok", "result": result}
+    if kind not in ("video", "booklet"):
+        raise HTTPException(status_code=400, detail="bad kind")
+    if not blobs:                         # המחשב מסמן פריט כ"דולג" (אין סרטון/DRM)
+        await tutor_rg._register_done(exam, kind, url, lesson, title)
+        return {"status": "ok", "result": "skipped"}
+    # העיבוד (תמלול/OCR/שאלות) לוקח דקות. מאשרים מיד ומעבדים ברקע, כדי
+    # שהמחשב לא יחכה ולא ייפול על timeout.
+    tutor_rg.mark_processing(exam, kind, url, lesson, title)
+    tutor_rg.spawn_ingest(exam, kind, url, lesson, title, blobs)
+    return {"status": "ok", "result": "accepted"}
 
 
 @router.get("/dashboard")
