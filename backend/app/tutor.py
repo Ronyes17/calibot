@@ -1272,6 +1272,17 @@ SENT = ("השאלה נשלחה לרון בהודעה נפרדת עם כפתור�
         "דבר — סיים בלי טקסט או במילה אחת.")
 
 
+_question_sent: set = set()      # צ'אטים שנשלחה להם שאלה בתור הנוכחי של הסוכן
+
+
+def consume_question_sent(chat_id: int) -> bool:
+    """True פעם אחת אחרי ש-study_next שלח שאלה — הסוכן לא מוסיף אחריה טקסט."""
+    if chat_id in _question_sent:
+        _question_sent.discard(chat_id)
+        return True
+    return False
+
+
 async def study_next(exam: str = "") -> str:
     """שולח שאלת תרגול."""
     e = resolve_exam(exam) if exam else None
@@ -1290,6 +1301,8 @@ async def study_next(exam: str = "") -> str:
                     "כיתוב כמו 'לימוד כלכלה'.")
         return "אין כרגע שאלות לחזרה, וכל השאלות הקיימות כבר תורגלו. " + today_line()
     ok = await send_question(_owner, q)
+    if ok:
+        _question_sent.add(_owner)
     return SENT if ok else "שליחת השאלה נכשלה."
 
 

@@ -698,6 +698,7 @@ async def handle_message(chat_id: int, text: str) -> Optional[str]:
     מחזיר טקסט לשליחה, או None כשכבר נשלחה הודעת אישור עם כפתורים.
     """
     db.add_message(chat_id, "user", text)
+    _tutor.consume_question_sent(chat_id)      # מנקה שארית מתור קודם
 
     history = db.get_history(chat_id, limit=6)
     messages = [{"role": "system", "content": _system_prompt(chat_id)}]
@@ -738,6 +739,9 @@ async def handle_message(chat_id: int, text: str) -> Optional[str]:
             if proposals:
                 await confirm.propose_batch(chat_id, _dedupe(proposals))
                 # טקסט חופשי מהמודל מיותר לצד הודעת האישור
+                return None
+            # שאלת תרגול כבר נשלחה עם כפתורים: לא מוסיפים אחריה שום טקסט
+            if _tutor.consume_question_sent(chat_id):
                 return None
             if reply:
                 db.add_message(chat_id, "assistant", reply)

@@ -285,3 +285,13 @@ def test_status_and_brief():
     assert "🎯 כלכלה" in text and "הערכה" in text and "⏸ ייעוץ משכנתאות" in text
     assert "ממתין לחומר" in text
     assert "כלכלה בעוד" in tutor.brief_line()
+
+
+def test_agent_stays_quiet_after_sending_a_question(fresh_db):
+    unit_id, _ = tutor.save_unit("economics", "יחידה 1", "text", "תוכן " * 50)
+    add_mcq(unit_id=unit_id)
+    assert run(tutor.study_next("כלכלה")) == tutor.SENT
+    assert tutor.consume_question_sent(1) is True
+    assert tutor.consume_question_sent(1) is False       # פעם אחת בלבד
+    assert "אין לי עדיין חומר" in run(tutor.study_next("אתיקה"))
+    assert tutor.consume_question_sent(1) is False       # לא נשלחה שאלה
