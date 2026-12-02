@@ -54,3 +54,19 @@ def test_env_file_is_loaded(monkeypatch, tmp_path):
     r.load_env()
     assert os.environ["NIKOL_URL"] == "https://x"
     assert os.environ["STUDY_UPLOAD_TOKEN"] == "tok"
+
+
+def test_env_file_with_bom_is_loaded(monkeypatch, tmp_path):
+    r = load()
+    (tmp_path / "rg_local.env").write_bytes(
+        b"\xef\xbb\xbfNIKOL_URL=https://bom\nSTUDY_UPLOAD_TOKEN=t\n")
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.delenv("NIKOL_URL", raising=False)
+    r.load_env()
+    assert os.environ["NIKOL_URL"] == "https://bom"
+
+
+def test_powershell_scripts_are_ascii():
+    tools = RUNNER.parent
+    for name in ("rg_local_setup.ps1", "rg_local_now.ps1"):
+        (tools / name).read_bytes().decode("ascii")
