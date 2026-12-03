@@ -101,3 +101,28 @@ def test_remote_start_and_stop_in_local_mode(monkeypatch):
     tutor_rg.kv_set("rg_local_request", "2026-01-01T00:00:00+02:00")
     assert tutor_rg.local_command() == {"run": False}
     assert tutor_rg.kv_get("rg_local_request") is None
+
+
+def test_bulk_ingest_queues_questions_and_tick_paces_them(monkeypatch):
+    calls = []
+
+    async def fake_tr(raw):
+        return "תמלול של שיעור בכלכלה. " * 10 + str(len(calls))
+    async def fake_llm(prompt, max_tokens=4000):
+        calls.append(tutor._background.get())
+        return None if len(calls) == 1 else "[]"
+    monkeypatch.setattr(tutor, "transcribe_audio", fake_tr)
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+
+    run(tutor_rg.ingest_video_bytes("economics", "u1", "l1", "שיעור 1", b"a"))
+    assert calls == []                              # בלי קריאה למודל בזמן הקליטה
+    assert tutor.questions_pending() == 1
+    assert "ממתינים להכנת שאלות: 1" in tutor_rg.status_text()
+
+    assert "עמוס" in run(tutor.qgen_tick())         # המודל לא ענה: נשאר בתור
+    assert tutor.questions_pending() == 1
+    assert "שיעור 1" in run(tutor.qgen_tick())
+    assert tutor.questions_pending() == 0
+    assert calls == [True, True]                    # תמיד במצב רקע
+    assert run(tutor.qgen_tick()) == "אין יחידות בתור"
+    assert tutor._background.get() is False
