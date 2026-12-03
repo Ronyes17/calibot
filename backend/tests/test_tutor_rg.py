@@ -258,3 +258,17 @@ def test_free_sample_lesson_goes_last():
     '''
     assert [i["title"] for i in tutor_rg.parse_outline(page, "economics-isa")] == \
         ["עקומת תמורה", "עלויות", "תחרות משוכללת"]
+
+
+def test_relative_booklet_path_inside_javascript():
+    # כך זה נראה בדף שיעור אמיתי של משתמש מחובר (קטע מהאבחון)
+    page = ('if (theQuestionsURL == null){ document.write(\'<iframe class="flipbookFrame questions" '
+            'name="questions-lesson-id-100369" src="/wp-content/themes/flipbook/lesson-id-100369/'
+            'questions/FlipBook/questions.html" frameborder="0"></iframe>\'); } '
+            'document.write(\'<iframe class="flipbookFrame answers" src="/wp-content/themes/'
+            'flipbook/lesson-id-100369/answers/FlipBook/answers.html"></iframe>\');')
+    assert tutor_rg.find_questions_booklet(page) == (
+        "https://www.regevgutman.co.il/wp-content/themes/flipbook/lesson-id-100369/"
+        "questions/FlipBook/questions.html")
+    only_answers = page.split("document.write('<iframe class=\"flipbookFrame answers\"")[1]
+    assert tutor_rg.find_questions_booklet("x" + only_answers) is None

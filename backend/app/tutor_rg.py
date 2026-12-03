@@ -141,9 +141,11 @@ def find_video(page: str) -> Optional[tuple[str, str]]:
 
 def find_questions_booklet(page: str) -> Optional[str]:
     """כתובת חוברת התרגילים. חוברת הפתרונות (answers) לעולם לא מוחזרת."""
-    for m in re.finditer(r'https?://[^"\'\s]+/wp-content/themes/flipbook/[^"\'\s]+\.html',
-                         page):
-        url = m.group(0)
+    # בדפי השיעור הכתובת יחסית (/wp-content/...) ונכתבת מתוך JavaScript;
+    # בשיעור הדוגמה היא מלאה. מקבלים את שתיהן ומשלימים לכתובת מלאה.
+    for m in re.finditer(
+            r'(?:https?://[^"\'\s]+)?/wp-content/themes/flipbook/[^"\'\s]+?\.html', page):
+        url = urljoin(BASE + "/", m.group(0))
         if "/questions/" in url and "/answers/" not in url:
             return url
     return None

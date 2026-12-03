@@ -121,6 +121,7 @@ def main() -> int:
 
     # הפריט הבא: לפי סדר הקורסים, ובתוך קורס לפי סדר הדף
     item = None
+    booklets = _load_booklets()
     for exam, slug in courses.items():
         try:
             page = anon.get(f"{rg.BASE}/courses/{slug}/")
@@ -130,10 +131,38 @@ def main() -> int:
         if page.status_code in (403, 429, 503):
             log(f"האתר חסם ({page.status_code}) — יוצא בלי לנסות שוב.")
             return 3
-        for topic in rg.parse_outline(page.text, slug):
-            if topic["url"] not in done:
-                item = {"exam": exam, **topic}
+        topics = rg.parse_outline(page.text, slug)
+        # חוברת לכל שיעור: מגלים פעם אחת (דף הנושא הראשון של השיעור) ושומרים
+        # במטמון מקומי, כך שגם שיעורים שכל הסרטונים שלהם כבר נקלטו מקבלים חוברת.
+        firsts = {}
+        for t in topics:
+            firsts.setdefault(t["lesson"], t)
+        found = 0
+        for lesson, first in firsts.items():
+            key = f"{slug}/{lesson}"
+            if key in booklets or found >= 3:
+                continue
+            found += 1
+            r = site.get(first["url"])
+            if r.status_code in (403, 429, 503):
+                log(f"האתר חסם ({r.status_code}) — יוצא.")
+                return 3
+            if not rg.is_logged_in(r.text):
+                log("לא מחובר — העוגייה כנראה פגה. רענן אותה (RG_COOKIE).")
+                return 4
+            booklets[key] = rg.find_questions_booklet(r.text) or ""
+            _save_booklets(booklets)
+            _sleep(delay)
+        for lesson, first in firsts.items():
+            url = booklets.get(f"{slug}/{lesson}")
+            if url and url not in done:
+                item = {"exam": exam, **first, "booklet": url}
                 break
+        if not item:
+            for topic in topics:
+                if topic["url"] not in done:
+                    item = {"exam": exam, **topic}
+                    break
         if item:
             break
     if not item:
@@ -142,22 +171,22 @@ def main() -> int:
         log("אין מה לקלוט — הכול עודכן.")
         return 0
 
-    log(f"פריט: {item['title']} ({item['exam']})")
+    booklet = item.get("booklet")
+    log(f"פריט: {'חוברת תרגילים — ' + item['lesson'] if booklet else item['title']} "
+        f"({item['exam']})")
     try:
-        topic = site.get(item["url"])
-        if topic.status_code in (403, 429, 503):
-            log(f"האתר חסם ({topic.status_code}) — יוצא.")
-            return 3
-        html = topic.text
-        if not rg.is_logged_in(html):
-            log("לא מחובר — העוגייה כנראה פגה. רענן אותה (RG_COOKIE).")
-            return 4
+        kind, files, upload_url, html = None, [], None, ""
+        if not booklet:
+            topic = site.get(item["url"])
+            if topic.status_code in (403, 429, 503):
+                log(f"האתר חסם ({topic.status_code}) — יוצא.")
+                return 3
+            html = topic.text
+            if not rg.is_logged_in(html):
+                log("לא מחובר — העוגייה כנראה פגה. רענן אותה (RG_COOKIE).")
+                return 4
 
-        # חוברת תרגילים של השיעור — אם יש, נקלטת גם היא (כפריט נפרד בהמשך)
-        booklet = rg.find_questions_booklet(html)
-        kind, files, upload_url = None, [], None
-
-        if booklet and booklet not in done:
+        if booklet:
             kind, upload_url = "booklet", booklet
             base_img = booklet.rsplit("/", 1)[0] + "/files/mobile/"
             for n in range(1, 121):
@@ -170,6 +199,8 @@ def main() -> int:
                 files.append(("files", (f"{n}.jpg", r.content, "image/jpeg")))
                 _sleep(delay)
             title = f"חוברת תרגילים — {item['lesson']}"
+            if not files:
+                log("לא נמצאו עמודים בחוברת — מסמן ומדלג.")
         else:
             video = rg.find_video(html)
             if not video:
@@ -210,6 +241,22 @@ def main() -> int:
         log(f"שגיאה: {exc}")
         return 1
     return 0
+
+
+BOOKLETS = STATE_DIR / "rg_booklets.json"
+
+
+def _load_booklets() -> dict:
+    import json
+    try:
+        return json.loads(BOOKLETS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_booklets(data: dict) -> None:
+    import json
+    BOOKLETS.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _sleep(sec: float) -> None:
