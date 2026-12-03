@@ -45,6 +45,18 @@ async def study_rg_done(token: str = ""):
     return {"done": tutor_rg.done_urls()}
 
 
+@router.get("/study/rg/command")
+async def study_rg_command(token: str = "", finished: int = 0):
+    """המחשב שואל אם רון ביקש קליטה עכשיו. finished=1 מנקה את הבקשה."""
+    from app import tutor_rg
+    if not tutor_rg.UPLOAD_TOKEN or token != tutor_rg.UPLOAD_TOKEN:
+        raise HTTPException(status_code=403, detail="bad token")
+    if finished:
+        tutor_rg.local_finished()
+        return {"run": False}
+    return tutor_rg.local_command()
+
+
 @router.post("/study/rg/upload")
 async def study_rg_upload(
     x_study_token: str = Header(default=""),

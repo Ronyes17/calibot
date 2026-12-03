@@ -86,3 +86,18 @@ def test_stuck_processing_is_requeued_on_startup():
     tutor_rg.mark_processing("economics", "video", "u1", "l", "t")
     tutor_rg.reset_stuck()
     assert tutor_rg.done_urls() == []
+
+
+def test_remote_start_and_stop_in_local_mode(monkeypatch):
+    monkeypatch.setattr(tutor_rg, "MODE", "local")
+    assert tutor_rg.local_command() == {"run": False}
+    msg = run(tutor_rg.study_source("run_now"))
+    assert "ביקשתי מהמחשב" in msg
+    assert tutor_rg.local_command() == {"run": True}
+    assert "קולט ברצף" in tutor_rg.status_text()
+    assert "לעצור" in run(tutor_rg.study_source("pause"))
+    assert tutor_rg.local_command() == {"run": False}
+    # בקשה ישנה פגה מעצמה
+    tutor_rg.kv_set("rg_local_request", "2026-01-01T00:00:00+02:00")
+    assert tutor_rg.local_command() == {"run": False}
+    assert tutor_rg.kv_get("rg_local_request") is None

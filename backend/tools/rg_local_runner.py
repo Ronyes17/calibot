@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 STATE_DIR = Path(__file__).resolve().parent
 _nothing_left = False
+_capped = False
 
 
 def load_env() -> None:
@@ -98,6 +99,8 @@ def main() -> int:
         if d == today:
             used = int(n or 0)
     if used >= max_day:
+        global _capped
+        _capped = True
         log("הגעתי לתקרה היומית — יוצא.")
         return 0
 
@@ -233,6 +236,52 @@ def _mark(api, base, token, item, kind, files):
         pass
 
 
+LOCK = STATE_DIR / "rg_loop.lock"
+
+
+def _lock_fresh() -> bool:
+    """True כשלולאה אחרת חיה (נגעה בקובץ הנעילה ב-40 הדקות האחרונות)."""
+    import time
+    try:
+        return time.time() - LOCK.stat().st_mtime < 40 * 60
+    except OSError:
+        return False
+
+
+def _asked_to_run() -> bool:
+    import httpx
+    base = os.environ.get("NIKOL_URL", "").rstrip("/")
+    token = os.environ.get("STUDY_UPLOAD_TOKEN", "")
+    try:
+        r = httpx.get(f"{base}/study/rg/command", params={"token": token}, timeout=20.0)
+        return bool(r.json().get("run"))
+    except Exception:
+        return False
+
+
+def _tell_finished() -> None:
+    import httpx
+    base = os.environ.get("NIKOL_URL", "").rstrip("/")
+    token = os.environ.get("STUDY_UPLOAD_TOKEN", "")
+    try:
+        httpx.get(f"{base}/study/rg/command",
+                  params={"token": token, "finished": 1}, timeout=20.0)
+    except Exception:
+        pass
+
+
+def _poll() -> int:
+    """
+    רץ כל שתי דקות (משימה מתוזמנת). אם רון ביקש מניקול בטלגרם להתחיל
+    לקלוט, ואין לולאה שכבר רצה — מתחיל לולאה שנעצרת כשהוא מבקש לעצור.
+    """
+    load_env()
+    if _lock_fresh() or not _asked_to_run():
+        return 0
+    os.environ["RG_REMOTE"] = "1"
+    return _loop()
+
+
 def _loop() -> int:
     """
     מצב "למד כל עוד המחשב דלוק": מתעלם מחלון השעות, קולט פריט אחר פריט עם
@@ -243,8 +292,29 @@ def _loop() -> int:
     os.environ["RG_IGNORE_WINDOW"] = "1"
     log("מצב רציף: קולטת שיעורים כל עוד החלון פתוח. עצירה עם Ctrl+C.")
     idle = 0
+    remote = bool(os.environ.get("RG_REMOTE"))
+    try:
+        return _loop_body(idle, remote)
+    finally:
+        try:
+            LOCK.unlink()
+        except OSError:
+            pass
+        if remote:
+            _tell_finished()
+
+
+def _loop_body(idle: int, remote: bool) -> int:
+    import time
     while True:
+        LOCK.write_text(str(os.getpid()))
+        if remote and not _asked_to_run():
+            log("התבקשתי לעצור.")
+            return 0
         rc = main()
+        if rc == 0 and _capped:
+            log("הגעתי לתקרה היומית — סיימתי להיום.")
+            return 0
         if rc == 3:
             log("האתר חסם — עוצרת.")
             return 3
@@ -268,6 +338,10 @@ def _loop() -> int:
 
 
 if __name__ == "__main__":
+    if "--poll" in sys.argv:
+        sys.exit(_poll())
     if "--loop" in sys.argv or "--now" in sys.argv:
         sys.exit(_loop())
+    if _lock_fresh():            # לולאה רציפה כבר רצה — לא מביאים אותו פריט פעמיים
+        sys.exit(0)
     sys.exit(main())

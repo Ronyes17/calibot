@@ -466,6 +466,24 @@ def spawn_ingest(exam, kind, url, lesson, title, blobs):
     tutor._spawn(_ingest_job(exam, kind, url, lesson, title, blobs))
 
 
+def local_command() -> dict:
+    """מה המחשב צריך לעשות עכשיו. בקשה תקפה 12 שעות."""
+    raw = kv_get("rg_local_request")
+    run = False
+    if raw:
+        try:
+            run = tutor._now() - datetime.fromisoformat(raw) < timedelta(hours=12)
+        except ValueError:
+            run = False
+        if not run:
+            kv_set("rg_local_request", None)
+    return {"run": run}
+
+
+def local_finished() -> None:
+    kv_set("rg_local_request", None)
+
+
 def reset_stuck():
     """בעלייה: פריט שנשאר 'processing' מהפעלה קודמת חוזר לתור."""
     tutor._exec("UPDATE tutor_rg_items SET state = 'new' WHERE state = 'processing'")
@@ -503,6 +521,12 @@ def status_text() -> str:
     elif MODE == "local":
         # במצב מקומי השרת לא פונה לאתר, אז השהיה ישנה של השרת לא רלוונטית
         lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
+        if local_command()["run"]:
+            lines.append("ביקשת קליטה עכשיו — המחשב קולט ברצף (אם הוא דלוק)")
+        working = tutor._one("SELECT COUNT(*) AS n FROM tutor_rg_items "
+                             "WHERE state = 'processing'")["n"]
+        if working:
+            lines.append(f"בעיבוד כרגע בשרת: {working}")
     elif kv_get("rg_paused"):
         lines.append("מושהית — " + kv_get("rg_paused"))
     elif not kv_get("rg_cookie"):
@@ -531,6 +555,15 @@ def status_text() -> str:
 
 async def study_source(action: str = "status") -> str:
     """מצב קליטת השיעורים מהאתר, השהיה, חידוש."""
+    if MODE == "local" and action in ("run_now", "resume"):
+        # השרת חסום מול האתר; מבקשים מהמחשב הביתי להתחיל. הוא בודק כל שתי דקות.
+        kv_set("rg_local_request", tutor._now().isoformat())
+        return ("ביקשתי מהמחשב שלך להתחיל לקלוט. אם הוא דלוק, זה יתחיל תוך "
+                "שתי דקות וימשיך עד התקרה היומית או עד שתגיד 'תעצרי לקלוט'. "
+                "העבר לרון את ההודעה הזאת כלשונה.")
+    if MODE == "local" and action == "pause":
+        kv_set("rg_local_request", None)
+        return "ביקשתי מהמחשב לעצור. הוא יסיים את הפריט הנוכחי ויעצור."
     if action == "pause":
         kv_set("rg_paused", "לבקשתך")
         return "השהיתי את קליטת השיעורים."
@@ -562,7 +595,8 @@ TOOLS = [tutor._fn("study_source", (
     "חידוש, ניסיון חוזר לפריטים שנכשלו, או קליטה של פריט אחד מיד."), {
     "action": {"type": "string",
                "enum": ["status", "pause", "resume", "retry_failed", "run_now"],
-               "description": "run_now = לקלוט פריט אחד מיד ('תקלטי שיעור עכשיו')"},
+               "description": ("run_now = להתחיל לקלוט עכשיו ('תתחילי לקלוט', "
+                               "'תקלטי שיעורים'); pause = לעצור ('תעצרי לקלוט')")},
 })]
 READ_EXECUTORS = {"study_source": study_source}
 READ = set(READ_EXECUTORS)
