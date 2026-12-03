@@ -84,7 +84,42 @@ def main() -> int:
         except Exception as exc:
             print(f"  שגיאה: {exc}")
         print()
+    booklet_probe(cookie, bot_ua, course_url, slug, rg)
     return 0
+
+
+def booklet_probe(cookie, ua, course_url, slug, rg):
+    """איפה חוברת התרגילים בדף שיעור של משתמש מחובר? מדפיס רק כתובות וקטעי קוד קצרים."""
+    import re
+    import httpx
+    print("===== חיפוש חוברת התרגילים =====")
+    anon = httpx.get(course_url, headers={"User-Agent": ua}, timeout=60.0,
+                     follow_redirects=True)
+    topics = rg.parse_outline(anon.text, slug)
+    if not topics:
+        print("לא נמצאו נושאים")
+        return
+    with httpx.Client(timeout=60.0, follow_redirects=True,
+                      headers={"User-Agent": ua, "Cookie": cookie}) as c:
+        html = c.get(topics[0]["url"]).text
+    print("נושא:", topics[0]["title"][:50], "| אורך הדף:", len(html))
+    print("מחובר:", rg.is_logged_in(html), "| סרטון:", bool(rg.find_video(html)))
+    urls = sorted(set(re.findall(r"https?:[^\s\"\'<>\\]+", html)))
+    hits = [u for u in urls if re.search(r"flipbook|questions|answers|\.pdf|booklet|hoveret",
+                                         u, re.I)]
+    print("כתובות חשודות (%d):" % len(hits))
+    for u in hits[:25]:
+        print("  ", u[:170])
+    for word in ("questions_button", "answers_button", "flipbook", "FlipBook"):
+        for m in list(re.finditer(word, html))[:3]:
+            a, b = max(0, m.start() - 160), min(len(html), m.end() + 240)
+            snippet = re.sub(r"\s+", " ", html[a:b])
+            print(f"--- {word} @ {m.start()} ---")
+            print("  ", snippet)
+    iframes = re.findall(r"<iframe[^>]*>", html)
+    print("iframes (%d):" % len(iframes))
+    for f in iframes[:8]:
+        print("  ", re.sub(r"\s+", " ", f)[:220])
 
 
 if __name__ == "__main__":
