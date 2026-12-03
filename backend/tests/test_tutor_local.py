@@ -101,3 +101,27 @@ def test_remote_start_and_stop_in_local_mode(monkeypatch):
     tutor_rg.kv_set("rg_local_request", "2026-01-01T00:00:00+02:00")
     assert tutor_rg.local_command() == {"run": False}
     assert tutor_rg.kv_get("rg_local_request") is None
+
+
+def test_ingest_jobs_run_one_at_a_time_from_disk(monkeypatch):
+    monkeypatch.setattr(tutor_rg, "INGEST_GAP", 0)
+    monkeypatch.setattr(tutor_rg, "_ingest_lock", None)
+    active, peak, seen = [0], [0], []
+
+    async def fake_job(exam, kind, url, lesson, title, blobs):
+        active[0] += 1; peak[0] = max(peak[0], active[0]); seen.append(blobs)
+        await asyncio.sleep(0.01)
+        active[0] -= 1
+    monkeypatch.setattr(tutor_rg, "_ingest_job", fake_job)
+    spawned = []
+    monkeypatch.setattr(tutor, "_spawn", lambda coro: spawned.append(coro))
+
+    for i in range(3):
+        tutor_rg.spawn_ingest("economics", "video", f"u{i}", "l", "t", [b"audio%d" % i])
+
+    async def go():
+        await asyncio.gather(*spawned)
+    run(go())
+    assert peak[0] == 1 and sorted(b[0] for b in seen) == [b"audio0", b"audio1", b"audio2"]
+    import tempfile, pathlib
+    assert not list((pathlib.Path(tempfile.gettempdir()) / "nikol-ingest").glob("*.bin"))

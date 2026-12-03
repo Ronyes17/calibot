@@ -442,6 +442,10 @@ def mark_processing(exam, kind, url, lesson, title):
             (exam, kind, url, lesson, title))
 
 
+INGEST_GAP = float(os.getenv("RG_INGEST_GAP_SEC", 20))
+_ingest_lock: Optional[asyncio.Lock] = None
+
+
 async def _ingest_job(exam, kind, url, lesson, title, blobs):
     try:
         if kind == "video":
@@ -462,8 +466,38 @@ async def _ingest_job(exam, kind, url, lesson, title, blobs):
             "WHERE url = ?", (str(exc)[:300], url))
 
 
+async def _queued_ingest(exam, kind, url, lesson, title, paths):
+    """
+    עיבוד אחד בכל פעם, עם הפסקה בין פריטים. המחשב מעלה מהר יותר ממה
+    שהמודלים מרשים; בלי תור, העיבוד צורך את כל המכסה וניקול מפסיקה לענות.
+    הקבצים מחכים בדיסק ולא בזיכרון.
+    """
+    global _ingest_lock
+    if _ingest_lock is None:
+        _ingest_lock = asyncio.Lock()
+    async with _ingest_lock:
+        try:
+            blobs = [Path(p).read_bytes() for p in paths]
+            await _ingest_job(exam, kind, url, lesson, title, blobs)
+        finally:
+            for p in paths:
+                try:
+                    Path(p).unlink()
+                except OSError:
+                    pass
+            await asyncio.sleep(INGEST_GAP)
+
+
 def spawn_ingest(exam, kind, url, lesson, title, blobs):
-    tutor._spawn(_ingest_job(exam, kind, url, lesson, title, blobs))
+    spool = Path(tempfile.gettempdir()) / "nikol-ingest"
+    spool.mkdir(exist_ok=True)
+    paths = []
+    for blob in blobs:
+        fd, name = tempfile.mkstemp(dir=spool, suffix=".bin")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+        paths.append(name)
+    tutor._spawn(_queued_ingest(exam, kind, url, lesson, title, paths))
 
 
 def local_command() -> dict:
@@ -545,7 +579,12 @@ def status_text() -> str:
         books = tutor._one(
             "SELECT COUNT(*) AS n FROM tutor_rg_items WHERE exam = ? AND kind = 'booklet' "
             "AND state = 'done'", (exam,))["n"]
-        line = f"{e['name'] if e else exam}: {rows.get('done', 0)}/{total} סרטונים, {books} חוברות"
+        if MODE == "local":
+            line = f"{e['name'] if e else exam}: {rows.get('done', 0)} סרטונים נקלטו, {books} חוברות"
+            if rows.get("processing"):
+                line += f", {rows['processing']} בתור לעיבוד"
+        else:
+            line = f"{e['name'] if e else exam}: {rows.get('done', 0)}/{total} סרטונים, {books} חוברות"
         extra = rows.get("skipped", 0) + rows.get("failed", 0)
         if extra:
             line += f" ({extra} דולגו או נכשלו)"

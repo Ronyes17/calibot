@@ -321,6 +321,15 @@ async def telegram_webhook(update: TelegramUpdate):
         await send_telegram_message(chat_id, quick)
         return {"status": "ok"}
 
+    # --- 4א0. פקודות לימוד נפוצות, בלי המודל ---
+    study_reply = await tutor.quick(chat_id, user_message)
+    if study_reply is not None:
+        db.add_message(chat_id, "user", user_message)
+        if study_reply:
+            from app import features as _features
+            await _features.send_long(chat_id, study_reply)
+        return {"status": "ok"}
+
     # --- 4א. תשובה באות לשאלת תרגול פתוחה ("ב") ---
     if await tutor.try_text_answer(chat_id, user_message):
         return {"status": "ok"}
