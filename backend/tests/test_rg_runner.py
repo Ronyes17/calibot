@@ -104,3 +104,63 @@ def test_remote_loop_stops_when_request_is_cleared(monkeypatch, tmp_path):
     assert r._loop() == 0
     assert len(runs) == 2 and finished == [1]
     assert not (tmp_path / "rg_loop.lock").exists()
+
+
+class _Resp:
+    def __init__(self, status=200, text="", content=b"", data=None):
+        self.status_code, self.text, self.content, self._data = status, text, content, data
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        pass
+
+
+def test_booklet_found_for_a_lesson_whose_videos_are_all_done(monkeypatch, tmp_path):
+    """שיעור שכל הסרטונים שלו נקלטו עדיין מקבל את החוברת שלו."""
+    r = load()
+    from app import tutor_rg as rg
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(r, "BOOKLETS", tmp_path / "rg_booklets.json")
+    monkeypatch.setattr(r, "LOCK", tmp_path / "rg_loop.lock")
+    monkeypatch.setattr(r, "_sleep", lambda s: None)
+    monkeypatch.setattr(r.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    for k, v in {"NIKOL_URL": "https://nikol", "STUDY_UPLOAD_TOKEN": "tok",
+                 "RG_COOKIE": "wordpress_logged_in_a=b", "RG_IGNORE_WINDOW": "1",
+                 "RG_COURSES": "economics=economics-isa"}.items():
+        monkeypatch.setenv(k, v)
+
+    base = "https://www.regevgutman.co.il"
+    t1 = f"{base}/courses/economics-isa/lessons/economics-isa-1/topic/a/"
+    outline = f'<a href="{t1}">יחידה 1</a>'
+    topic_html = ('<body class="logged-in">document.write(\'<iframe src="/wp-content/themes/'
+                  'flipbook/lesson-id-1/questions/FlipBook/questions.html"></iframe>\')</body>')
+    book = f"{base}/wp-content/themes/flipbook/lesson-id-1/questions/FlipBook/questions.html"
+    img = book.rsplit("/", 1)[0] + "/files/mobile/"
+    posted = []
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url, **k):
+            if url.endswith("/study/rg/done"):
+                return _Resp(data={"done": [t1]})          # הסרטון היחיד כבר נקלט
+            if url == f"{base}/courses/economics-isa/":
+                return _Resp(text=outline)
+            if url == t1:
+                return _Resp(text=topic_html)
+            if url == img + "1.jpg":
+                return _Resp(content=b"jpg1")
+            return _Resp(status=404)
+
+        def post(self, url, **k):
+            posted.append(k["data"])
+            return _Resp(data={"result": "accepted"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", Client)
+    assert r.main() == 0
+    assert posted and posted[0]["kind"] == "booklet" and posted[0]["url"] == book
+    assert r._load_booklets() == {"economics-isa/economics-isa-1": book}

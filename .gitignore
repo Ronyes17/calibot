@@ -32,3 +32,5 @@ deploy/
 # מקומי בלבד — עוגייה וטוקן
 backend/tools/rg_local.env
 backend/tools/rg_count.txt
+backend/tools/rg_booklets.json
+backend/tools/rg_loop.lock
