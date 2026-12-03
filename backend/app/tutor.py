@@ -57,7 +57,7 @@ MAX_FILE_BYTES = 20 * 1024 * 1024      # תקרת ההורדה של בוטים �
 LETTERS = "אבגדה"
 
 _owner: Optional[int] = None
-_background: set = set()
+_tasks: set = set()
 
 # ================================================================ קטלוג
 
@@ -163,6 +163,15 @@ def init_tables() -> None:
         conn.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS tutor_fts USING fts5("
             "title, content, unit_id UNINDEXED, exam UNINDEXED)")
+        have = {r[1] for r in conn.execute("PRAGMA table_info(tutor_units)")}
+        if "qgen" not in have:
+            # qgen: 0 = ממתינה להכנת שאלות ברקע, 1 = טופלה
+            conn.execute("ALTER TABLE tutor_units ADD COLUMN qgen INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE tutor_units ADD COLUMN qgen_tries INTEGER NOT NULL DEFAULT 0")
+            # יחידות תמלול שנקלטו בלי אף שאלה (למשל בזמן עומס) חוזרות לתור
+            conn.execute(
+                "UPDATE tutor_units SET qgen = 0 WHERE kind = 'transcript' AND id NOT IN "
+                "(SELECT DISTINCT unit_id FROM tutor_questions WHERE unit_id IS NOT NULL)")
         cols = ("code", "name", "body", "tracks", "aliases", "questions", "minutes",
                 "pass_score", "source", "requires", "notes", "position", "status",
                 "target", "est_date")
@@ -216,9 +225,17 @@ def _exec(sql: str, args: tuple = ()) -> int:
         return conn.execute(sql, args).lastrowid
 
 
+_background = __import__("contextvars").ContextVar("tutor_background", default=False)
+
+
+class LLMUnavailable(Exception):
+    """המודל לא ענה (עומס/מכסה). הפריט נשאר בתור."""
+
+
 async def _llm(prompt: str, max_tokens: int = 4000) -> Optional[str]:
     from app import agent
-    return await agent.complete_text(prompt, max_tokens=max_tokens, long=True)
+    return await agent.complete_text(prompt, max_tokens=max_tokens, long=True,
+                                     background=_background.get())
 
 
 def _parse_json(raw: Optional[str]):
@@ -525,6 +542,39 @@ def save_unit(exam: str, title: str, kind: str, content: str,
     return unit_id, True
 
 
+def queue_questions(unit_id: int) -> None:
+    """מסמן יחידה להכנת שאלות ברקע, בקצב מתון (qgen_tick)."""
+    _exec("UPDATE tutor_units SET qgen = 0, qgen_tries = 0 WHERE id = ?", (unit_id,))
+
+
+def questions_pending() -> int:
+    return _one("SELECT COUNT(*) AS n FROM tutor_units WHERE qgen = 0")["n"]
+
+
+async def qgen_tick(n: int = 4) -> str:
+    """
+    מכין שאלות ליחידה אחת מהתור. רץ מהמתזמן כל כמה דקות, כך שקליטה של
+    עשרות שיעורים לא שורפת את מכסת המודל בבת אחת ולא משתקת את השיחה.
+    """
+    unit = _one("SELECT * FROM tutor_units WHERE qgen = 0 ORDER BY id LIMIT 1")
+    if unit is None:
+        return "אין יחידות בתור"
+    exam = _one("SELECT * FROM tutor_exams WHERE code = ?", (unit["exam"],))
+    token = _background.set(True)
+    try:
+        made = await generate_questions(exam, unit, n, strict=True)
+    except LLMUnavailable:
+        tries = unit["qgen_tries"] + 1
+        # אחרי 5 ניסיונות מוותרים על היחידה (אפשר לבקש "תכיני עוד שאלות")
+        _exec("UPDATE tutor_units SET qgen_tries = ?, qgen = ? WHERE id = ?",
+              (tries, 1 if tries >= 5 else 0, unit["id"]))
+        return "המודל עמוס — ננסה שוב"
+    finally:
+        _background.reset(token)
+    _exec("UPDATE tutor_units SET qgen = 1 WHERE id = ?", (unit["id"],))
+    return f"{unit['title']}: {made} שאלות"
+
+
 def search_content(query: str, exam: str = "", limit: int = 4) -> list[dict]:
     words = [w for w in re.sub(r'["\'()*:^-]', " ", query).split() if len(w) > 1]
     if not words:
@@ -697,18 +747,25 @@ async def _second_pass(exam: dict, stem: str, options: list[str]) -> Optional[in
     return idx if 0 <= idx < len(options) else None
 
 
-async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT) -> int:
-    """יוצר שאלות אמריקאיות מיחידה ושומר רק את אלה שעברו בדיקה."""
+async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT,
+                             strict: bool = False) -> int:
+    """
+    יוצר שאלות אמריקאיות מיחידה ושומר רק את אלה שעברו בדיקה.
+    strict=True: אם המודל לא ענה בכלל — זורק LLMUnavailable במקום להחזיר 0.
+    """
     existing = _rows("SELECT stem FROM tutor_questions WHERE unit_id = ? AND kind = 'mcq'",
                      (unit["id"],))
     avoid = ""
     if existing:
         avoid = ("אל תחזור על שאלות שכבר קיימות:\n"
                  + "\n".join(f"- {q['stem'][:120]}" for q in existing[-30:]) + "\n")
-    data = _parse_json(await _llm(
+    raw = await _llm(
         GENERATE_PROMPT.format(body=exam["body"], exam=exam["name"], n=n, avoid=avoid,
                                k=option_count(exam))
-        + unit["content"][:60_000], max_tokens=8000))
+        + unit["content"][:60_000], max_tokens=8000)
+    if raw is None and strict:
+        raise LLMUnavailable()
+    data = _parse_json(raw)
     saved = 0
     for item in data if isinstance(data, list) else []:
         try:
@@ -883,8 +940,8 @@ async def _ingest_telegram(chat_id: int, message: dict) -> None:
 
 def _spawn(coro) -> None:
     task = asyncio.create_task(coro)
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 def start_ingest_job(chat_id: int, message: dict) -> None:

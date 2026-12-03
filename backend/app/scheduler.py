@@ -543,6 +543,16 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         result = await tutor_rg.tick(notify)
         logger.info("קליטת שיעורים: %s", result)
 
+    async def _study_qgen():
+        result = await tutor.qgen_tick(tutor_rg.QUESTIONS_PER_VIDEO or 4)
+        if not result.startswith("אין"):
+            logger.info("הכנת שאלות: %s", result)
+
+    scheduler.add_job(
+        _study_qgen, CronTrigger(minute="*/4"),
+        id="study_qgen", coalesce=True, misfire_grace_time=120,
+        max_instances=1, replace_existing=True,
+    )
     scheduler.add_job(
         _study_fetch, CronTrigger(minute="5,20,35,50"),
         id="study_fetch", coalesce=True, misfire_grace_time=300,

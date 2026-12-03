@@ -666,7 +666,7 @@ async def _call_llm(messages: list) -> Optional[dict]:
 
 
 async def complete_text(prompt: str, max_tokens: int = 2000,
-                        long: bool = False) -> Optional[str]:
+                        long: bool = False, background: bool = False) -> Optional[str]:
     """
     טקסט חופשי בלי כלים (סיכומים, חילוץ). long=True: Gemini קודם —
     הקשר ארוך, ובלי תקרת 8K הטוקנים לדקה של Groq החינמי.
@@ -676,8 +676,12 @@ async def complete_text(prompt: str, max_tokens: int = 2000,
     primary = {"model": MODEL}
     order = ([fallback, primary] if long and fallback
              else [primary] + ([fallback] if fallback else []))
+    if background:
+        # עבודת רקע (הכנת שאלות בכמויות): מודל אחד בלבד, ולא נוגעים במפסק של
+        # Groq — אחרת הרקע "מפיל" את המודל של השיחה עם רון.
+        order = [fallback or primary]
     for kw in order:
-        if kw is primary and not groq_available():
+        if kw is primary and not background and not groq_available():
             continue
         try:
             resp = await acompletion(**kw, messages=messages,
@@ -688,7 +692,7 @@ async def complete_text(prompt: str, max_tokens: int = 2000,
         except Exception as exc:
             logger.warning("complete_text נכשל ב-%s: %s", kw.get("model"),
                            str(exc)[:200])
-            if kw is primary:
+            if kw is primary and not background:
                 groq_failed(str(exc))
     return None
 

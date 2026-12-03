@@ -407,8 +407,9 @@ async def ingest_video_bytes(exam_code, url, lesson, title, audio):
         return "תמלול ריק"
     unit_id, is_new = tutor.save_unit(exam_code, title, "transcript", text, source=url)
     if is_new and QUESTIONS_PER_VIDEO > 0:
-        unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
-        await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
+        # השאלות מוכנות ברקע בקצב מתון, לא כאן: קליטה של עשרות שיעורים ברצף
+        # שרפה את מכסת המודל ושיתקה את השיחה עם רון.
+        tutor.queue_questions(unit_id)
     await _register_done(exam_code, "video", url, lesson, title)
     return f"{len(text)} תווים"
 
@@ -527,6 +528,9 @@ def status_text() -> str:
                              "WHERE state = 'processing'")["n"]
         if working:
             lines.append(f"בעיבוד כרגע בשרת: {working}")
+    waiting = tutor.questions_pending()
+    if waiting:
+        lines.append(f"שיעורים שממתינים להכנת שאלות: {waiting} (בערך 15 בשעה)")
     elif kv_get("rg_paused"):
         lines.append("מושהית — " + kv_get("rg_paused"))
     elif not kv_get("rg_cookie"):
