@@ -70,3 +70,37 @@ def test_powershell_scripts_are_ascii():
     tools = RUNNER.parent
     for name in ("rg_local_setup.ps1", "rg_local_now.ps1"):
         (tools / name).read_bytes().decode("ascii")
+
+
+def test_poll_does_nothing_unless_asked(monkeypatch, tmp_path):
+    r = load()
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(r, "LOCK", tmp_path / "rg_loop.lock")
+    monkeypatch.setattr(r, "_asked_to_run", lambda: False)
+    monkeypatch.setattr(r, "_loop", lambda: (_ for _ in ()).throw(AssertionError("no")))
+    assert r._poll() == 0
+
+
+def test_poll_skips_when_a_loop_is_alive(monkeypatch, tmp_path):
+    r = load()
+    lock = tmp_path / "rg_loop.lock"; lock.write_text("1")
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(r, "LOCK", lock)
+    monkeypatch.setattr(r, "_asked_to_run", lambda: True)
+    monkeypatch.setattr(r, "_loop", lambda: (_ for _ in ()).throw(AssertionError("no")))
+    assert r._poll() == 0
+
+
+def test_remote_loop_stops_when_request_is_cleared(monkeypatch, tmp_path):
+    r = load()
+    monkeypatch.setattr(r, "LOCK", tmp_path / "rg_loop.lock")
+    answers = iter([True, True, False])
+    runs, finished = [], []
+    monkeypatch.setattr(r, "_asked_to_run", lambda: next(answers))
+    monkeypatch.setattr(r, "main", lambda: runs.append(1) or 0)
+    monkeypatch.setattr(r, "_tell_finished", lambda: finished.append(1))
+    monkeypatch.setenv("RG_REMOTE", "1")
+    monkeypatch.setenv("RG_DELAY_SEC", "0")
+    assert r._loop() == 0
+    assert len(runs) == 2 and finished == [1]
+    assert not (tmp_path / "rg_loop.lock").exists()
