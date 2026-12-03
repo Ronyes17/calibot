@@ -164,3 +164,53 @@ def test_booklet_found_for_a_lesson_whose_videos_are_all_done(monkeypatch, tmp_p
     assert r.main() == 0
     assert posted and posted[0]["kind"] == "booklet" and posted[0]["url"] == book
     assert r._load_booklets() == {"economics-isa/economics-isa-1": book}
+
+
+def test_daily_cap_blocks_videos_but_not_booklets(monkeypatch, tmp_path):
+    r = load()
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(r, "BOOKLETS", tmp_path / "rg_booklets.json")
+    monkeypatch.setattr(r, "_sleep", lambda s: None)
+    monkeypatch.setattr(r.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    import datetime as dt
+    (tmp_path / "rg_count.txt").write_text(f"{dt.date.today().isoformat()}:999")
+    for k, v in {"NIKOL_URL": "https://nikol", "STUDY_UPLOAD_TOKEN": "tok",
+                 "RG_COOKIE": "wordpress_logged_in_a=b", "RG_IGNORE_WINDOW": "1",
+                 "RG_COURSES": "economics=economics-isa", "RG_MAX_PER_RUN_DAY": "5"}.items():
+        monkeypatch.setenv(k, v)
+    base = "https://www.regevgutman.co.il"
+    t1 = f"{base}/courses/economics-isa/lessons/economics-isa-1/topic/a/"
+    t2 = f"{base}/courses/economics-isa/lessons/economics-isa-1/topic/b/"
+    outline = f'<a href="{t1}">א</a><a href="{t2}">ב</a>'
+    topic_html = ('<body class="logged-in">document.write(\'<iframe src="/wp-content/themes/'
+                  'flipbook/lesson-id-1/questions/FlipBook/questions.html"></iframe>\')</body>')
+    book = f"{base}/wp-content/themes/flipbook/lesson-id-1/questions/FlipBook/questions.html"
+    img = book.rsplit("/", 1)[0] + "/files/mobile/"
+    done, posted = [t1], []
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url, **k):
+            if url.endswith("/study/rg/done"):
+                return _Resp(data={"done": list(done)})
+            if url == f"{base}/courses/economics-isa/":
+                return _Resp(text=outline)
+            if url == t1:
+                return _Resp(text=topic_html)
+            if url == img + "1.jpg":
+                return _Resp(content=b"jpg")
+            return _Resp(status=404)
+
+        def post(self, url, **k):
+            posted.append(k["data"]); done.append(k["data"]["url"])
+            return _Resp(data={"result": "accepted"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", Client)
+    assert r.main() == 0                                 # בתקרה, אבל חוברת עוד נקלטת
+    assert [p["kind"] for p in posted] == ["booklet"]
+    r._capped = False
+    assert r.main() == 0                                 # עכשיו רק סרטון נשאר: לא נקלט
+    assert len(posted) == 1 and r._capped is True

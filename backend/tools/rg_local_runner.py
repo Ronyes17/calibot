@@ -98,11 +98,8 @@ def main() -> int:
         d, _, n = counter.read_text().partition(":")
         if d == today:
             used = int(n or 0)
-    if used >= max_day:
-        global _capped
-        _capped = True
-        log("הגעתי לתקרה היומית — יוצא.")
-        return 0
+    # התקרה היומית חלה על סרטונים בלבד; חוברות ממשיכות להיקלט גם אחריה
+    capped = used >= max_day
 
     ua = {"User-Agent": rg.USER_AGENT}
     site = httpx.Client(timeout=60.0, follow_redirects=True,
@@ -158,7 +155,7 @@ def main() -> int:
             if url and url not in done:
                 item = {"exam": exam, **first, "booklet": url}
                 break
-        if not item:
+        if not item and not capped:
             for topic in topics:
                 if topic["url"] not in done:
                     item = {"exam": exam, **topic}
@@ -166,6 +163,11 @@ def main() -> int:
         if item:
             break
     if not item:
+        if capped:
+            global _capped
+            _capped = True
+            log("הגעתי לתקרה היומית של סרטונים, ואין חוברות שממתינות — יוצא.")
+            return 0
         global _nothing_left
         _nothing_left = True
         log("אין מה לקלוט — הכול עודכן.")
