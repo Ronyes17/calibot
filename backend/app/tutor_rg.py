@@ -500,6 +500,24 @@ def spawn_ingest(exam, kind, url, lesson, title, blobs):
     tutor._spawn(_queued_ingest(exam, kind, url, lesson, title, paths))
 
 
+def local_command() -> dict:
+    """מה המחשב צריך לעשות עכשיו. בקשה תקפה 12 שעות."""
+    raw = kv_get("rg_local_request")
+    run = False
+    if raw:
+        try:
+            run = tutor._now() - datetime.fromisoformat(raw) < timedelta(hours=12)
+        except ValueError:
+            run = False
+        if not run:
+            kv_set("rg_local_request", None)
+    return {"run": run}
+
+
+def local_finished() -> None:
+    kv_set("rg_local_request", None)
+
+
 def reset_stuck():
     """בעלייה: פריט שנשאר 'processing' מהפעלה קודמת חוזר לתור."""
     tutor._exec("UPDATE tutor_rg_items SET state = 'new' WHERE state = 'processing'")
