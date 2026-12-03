@@ -1,5 +1,5 @@
 # Registers two Windows scheduled tasks for Nikol's lesson ingest:
-#   NikolStudyFetch - one lesson every 20 minutes, daily 19:00-02:00.
+#   NikolStudyFetch - one lesson every 5 minutes, daily 19:00-02:00.
 #   NikolStudyWatch - every 2 minutes, all day: asks Nikol's server whether
 #                     Ron asked (in Telegram) to start ingesting now, and if
 #                     so runs continuously until asked to stop or the daily cap.
@@ -21,11 +21,11 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatt
   -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
   -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 
-# 1) Nightly fetch: daily at 19:00, every 20 minutes for 7 hours.
+# 1) Nightly fetch: daily at 19:00, every 5 minutes for 7 hours.
 $action = New-ScheduledTaskAction -Execute $pyw -Argument "`"$runner`""
 $trigger = New-ScheduledTaskTrigger -Daily -At 7:00PM
 $rep = New-ScheduledTaskTrigger -Once -At 7:00PM `
-  -RepetitionInterval (New-TimeSpan -Minutes 20) -RepetitionDuration (New-TimeSpan -Hours 7)
+  -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Hours 7)
 $trigger.Repetition = $rep.Repetition
 Register-ScheduledTask -TaskName "NikolStudyFetch" -Action $action -Trigger $trigger `
   -Settings $settings -Description "Nikol: fetch course lessons (19:00-02:00)" -Force | Out-Null
@@ -41,6 +41,6 @@ Register-ScheduledTask -TaskName "NikolStudyWatch" -Action $watch -Trigger $wtri
 Start-ScheduledTask -TaskName "NikolStudyWatch"
 
 Write-Host "Installed." -ForegroundColor Green
-Write-Host "  NikolStudyFetch: every 20 minutes, daily 19:00-02:00."
+Write-Host "  NikolStudyFetch: every 5 minutes, daily 19:00-02:00."
 Write-Host "  NikolStudyWatch: checks every 2 minutes whether you asked Nikol to start."
 Write-Host "Test now:  python `"$runner`""

@@ -9,7 +9,7 @@
 ניקול. השרת מתמלל, קורא ומכין שאלות; מפתחות ה-API נשארים בשרת בלבד.
 
 הרצה: פעם אחת = פריט אחד, ואז יוצא. Windows Task Scheduler מריץ אותו
-כל 20 דקות בין 19:00 ל-02:00 (ההתקנה: tools/rg_local_setup.ps1).
+כל 5 דקות בין 19:00 ל-02:00 (ההתקנה: tools/rg_local_setup.ps1).
 
 קונפיגורציה (משתני סביבה או backend/tools/rg_local.env ליד הסקריפט):
   NIKOL_URL           כתובת השרת, למשל https://nikol-assistant.duckdns.org
@@ -18,7 +18,7 @@
   RG_LOCAL_HOURS      ברירת מחדל 19:00-02:00
   RG_COURSES          economics=economics-isa,accounting=full-accounting-isa-2,
                       finance=full-finance-isa
-  RG_MAX_PER_RUN_DAY  תקרת סרטונים ליממה (ברירת מחדל 25)
+  RG_MAX_PER_RUN_DAY  תקרת סרטונים ליממה (ברירת מחדל 90)
   RG_DELAY_SEC        השהיה בין בקשות (ברירת מחדל 8)
 
 דורש: Python 3.10+, httpx, ffmpeg ב-PATH. את הפענוח (מבנה הדף, הנגן,
@@ -74,7 +74,7 @@ def main() -> int:
     cookie = os.environ.get("RG_COOKIE", "")
     hours = os.environ.get("RG_LOCAL_HOURS", "19:00-02:00")
     delay = float(os.environ.get("RG_DELAY_SEC", "8"))
-    max_day = int(os.environ.get("RG_MAX_PER_RUN_DAY", "25"))
+    max_day = int(os.environ.get("RG_MAX_PER_RUN_DAY", "90"))
     courses = dict(p.split("=", 1) for p in os.environ.get(
         "RG_COURSES",
         "economics=economics-isa,accounting=full-accounting-isa-2,finance=full-finance-isa"
