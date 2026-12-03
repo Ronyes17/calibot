@@ -295,3 +295,34 @@ def test_agent_stays_quiet_after_sending_a_question(fresh_db):
     assert tutor.consume_question_sent(1) is False       # פעם אחת בלבד
     assert "אין לי עדיין חומר" in run(tutor.study_next("אתיקה"))
     assert tutor.consume_question_sent(1) is False       # לא נשלחה שאלה
+
+
+def test_quick_commands_bypass_the_model(fresh_db, monkeypatch):
+    from app import tutor_rg
+    tutor_rg.init_tables()
+
+    async def no_llm(*a, **k):
+        raise AssertionError("פקודה מהירה לא אמורה לקרוא למודל")
+    monkeypatch.setattr(tutor, "_llm", no_llm)
+
+    assert "קליטה מהאתר" in run(tutor.quick(1, "מה מצב הקליטה ?"))
+    assert "קליטה מהאתר" in run(tutor.quick(1, "מה מצב קליטת השיעורים"))
+    assert "מצב הלימודים" in run(tutor.quick(1, "מה מצב הלימודים?"))
+    unit_id, _ = tutor.save_unit("economics", "יחידה 1", "text", "תוכן " * 50)
+    add_mcq(unit_id=unit_id)
+    assert run(tutor.quick(1, "תני לי שאלה")) == ""          # נשלחה עם כפתורים
+    assert fresh_db[-1][0] == "sendMessage"
+    assert "אין לי עדיין חומר" in run(tutor.quick(1, "תני לי שאלה בחשבונאות"))
+    # לא פקודות לימוד: ממשיכות לסוכן
+    assert run(tutor.quick(1, "מה מצב היומן שלי מחר")) is None
+    assert run(tutor.quick(1, "תקבעי לי פגישה מחר בעשר")) is None
+    assert run(tutor.quick(1, "יש לי שאלה על המשכנתא")) is None
+
+
+def test_quick_start_and_stop_in_local_mode(monkeypatch):
+    from app import tutor_rg
+    tutor_rg.init_tables()
+    monkeypatch.setattr(tutor_rg, "MODE", "local")
+    assert "ביקשתי מהמחשב" in run(tutor.quick(1, "תתחילי לקלוט"))
+    assert tutor_rg.local_command() == {"run": True}
+    assert "לעצור" in run(tutor.quick(1, "תעצרי לקלוט"))

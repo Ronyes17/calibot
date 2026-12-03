@@ -1429,6 +1429,32 @@ async def study_add_material(file: str, exam: str = "") -> str:
     return "התחלתי לקלוט את הקובץ מהדרייב ברקע. הודעה תגיע כשזה מוכן."
 
 
+async def quick(chat_id: int, text: str) -> Optional[str]:
+    """
+    פקודות לימוד נפוצות בלי לעבור דרך המודל: עובדות גם כשהמכסה של המודל
+    תפוסה (למשל בזמן קליטה של הרבה שיעורים). מחזיר טקסט לשליחה, "" כשכבר
+    נשלחה הודעה (שאלה עם כפתורים), או None כשזו לא פקודת לימוד.
+    """
+    from app import tutor_rg
+    t = re.sub(r"[?!.,״\"']", "", text).strip()
+    if len(t) > 40:
+        return None
+    if "מצב" in t and ("קליט" in t or "הורד" in t or "הקלט" in t):
+        return tutor_rg.status_text()
+    if "מצב" in t and "לימוד" in t:
+        return status_text()
+    if re.search(r"(תתחילי|תמשיכי|תתחיל|להתחיל)\s+(לקלוט|להקליט|להוריד)", t):
+        return await tutor_rg.study_source("run_now")
+    if re.search(r"(תעצרי|תפסיקי|להפסיק|לעצור)\s+(לקלוט|להקליט|להוריד)", t):
+        return await tutor_rg.study_source("pause")
+    if re.search(r"^(תני|תן|תביאי)\s+לי\s+(עוד\s+)?שאלה|^שאלה\s+נוספת|^בואי\s+נתרגל", t):
+        exam = resolve_exam(t)
+        result = await study_next(exam["name"] if exam else "")
+        consume_question_sent(chat_id)
+        return "" if result == SENT else result
+    return None
+
+
 READ_EXECUTORS = {
     "study_next": study_next,
     "study_check_answer": study_check_answer,
