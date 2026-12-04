@@ -267,12 +267,19 @@ def _sleep(sec: float) -> None:
 
 
 def _ffmpeg(playlist: str, out: Path) -> None:
+    """
+    הורדת האודיו. חיבור שנתקע נכשל אחרי 30 שניות בלי תנועה (במקום לחכות
+    לתקרה הכוללת), ffmpeg מנסה להתחבר מחדש לבד, ותקרה כוללת של 15 דקות.
+    """
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error",
          "-user_agent", "NikolStudyBot/1.0",
          "-headers", "Referer: https://iframe.mediadelivery.net/\r\n",
+         "-rw_timeout", "30000000",
+         "-reconnect", "1", "-reconnect_on_network_error", "1",
+         "-reconnect_delay_max", "10",
          "-i", playlist, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out)],
-        check=True, timeout=1800)
+        check=True, timeout=900)
 
 
 def _mark(api, base, token, item, kind, files):
