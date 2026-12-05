@@ -258,3 +258,20 @@ def test_lesson_can_attach_a_table(fresh, monkeypatch):
     assert run(tutor.quick(1, "שווים")) == ""
     assert fresh[-1][0] == "long" and "[טבלה]" not in fresh[-1][1]["text"]
     assert tutor_teach._state(1) is not None
+
+
+def test_table_json_anywhere_in_the_reply_is_never_shown_raw():
+    table = json.dumps(TABLE, ensure_ascii=False)
+    # כמו שקרה בפועל: בלי תג, באמצע התשובה, והשאלה אחרי הטבלה
+    text, spec = tutor_teach._split_table(f"הנה טבלה קטנה:\n\n{table}\n\nמהי העלות האלטרנטיבית?")
+    assert spec["rows"][1] == ["מזומן", "1,000"]
+    assert text == "הנה טבלה קטנה:\n\nמהי העלות האלטרנטיבית?"
+    text, spec = tutor_teach._split_table(f"הסבר.\n[טבלה]\n```json\n{table}\n```".replace("```json\n", "").replace("\n```", ""))
+    assert spec and text == "הסבר."
+    text, spec = tutor_teach._split_table(f"הסבר. [טבלה] {table} ומה דעתך?")
+    assert spec and text == "הסבר.\n\nומה דעתך?"
+    text, spec = tutor_teach._split_table('הסבר.\n{"title": "x", "columns": ["a"')       # קטוע
+    assert spec is None and text == "הסבר." and "{" not in text
+    text, spec = tutor_teach._split_table('הסבר.\n{"title": "ריק", "rows": []}\nשאלה?')  # לא טבלה
+    assert spec is None and text == "הסבר.\n\nשאלה?"
+    assert tutor_teach._split_table("טקסט רגיל עם {סוגריים} בלי טבלה") == ("טקסט רגיל עם {סוגריים} בלי טבלה", None)
