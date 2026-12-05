@@ -42,7 +42,7 @@ async def study_rg_done(token: str = ""):
     from app import tutor_rg
     if not tutor_rg.UPLOAD_TOKEN or token != tutor_rg.UPLOAD_TOKEN:
         raise HTTPException(status_code=403, detail="bad token")
-    return {"done": tutor_rg.done_urls()}
+    return {"done": tutor_rg.done_urls(), "courses": tutor_rg.courses()}
 
 
 @router.get("/study/rg/command")
@@ -266,6 +266,14 @@ async def telegram_webhook(update: TelegramUpdate):
     if err:
         await send_telegram_message(chat_id, err)
         return {"status": "ok"}
+
+    # --- 3ב0. צילום של פתרון בכתב יד -> המורה בודק את הדרך ---
+    if text is None:
+        from app import tutor_solve
+        if tutor_solve.wants(chat_id, update.message):
+            tutor_solve.start(chat_id, update.message)
+            await send_telegram_message(chat_id, "✍️ קיבלתי. בודקת את הפתרון…")
+            return {"status": "ok"}
 
     # --- 3ב. תמונה: אוכל -> יומן תזונה; זימון/משמרות -> הסוכן ---
     if text is None:

@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS tutor_rg_items (
     attempts INTEGER NOT NULL DEFAULT 0, note TEXT, done_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tutor_kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tutor_rg_courses (
+    slug TEXT PRIMARY KEY, exam TEXT NOT NULL, added_at TEXT NOT NULL
+);
 """
 
 
@@ -79,6 +82,73 @@ class SessionExpired(Exception):
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
+
+
+def courses() -> list[tuple[str, str]]:
+    """(בחינה, מזהה הקורס באתר) לפי סדר הקליטה: הקבועים, ואז מה שרון הוסיף."""
+    out = list(COURSES.items())
+    for r in tutor._rows("SELECT exam, slug FROM tutor_rg_courses ORDER BY added_at, slug"):
+        if (r["exam"], r["slug"]) not in out:
+            out.append((r["exam"], r["slug"]))
+    return out
+
+
+def course_slug(url: str) -> Optional[str]:
+    """מזהה הקורס מתוך קישור לדף קורס באתר. None = לא קישור כזה."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme != "https" or parsed.hostname not in (
+            "regevgutman.co.il", "www.regevgutman.co.il"):
+        return None
+    m = re.match(r"^/courses/([^/]+)/?", unquote(parsed.path))
+    return m.group(1) if m else None
+
+
+def add_course(url: str, exam: Optional[dict]) -> str:
+    slug = course_slug(url)
+    if not slug:
+        return ("אני יודעת לקלוט קורסים רק מהאתר של רגב גוטמן, מקישור לדף הקורס "
+                "(regevgutman.co.il/courses/...). אתר אחר צריך התאמה של הקליטה.")
+    if exam is None:
+        names = ", ".join(e["name"] for e in tutor.exams())
+        return ("לאיזו בחינה הקורס שייך? כתוב שוב עם שם הבחינה בסוף, למשל: "
+                f"'הוסיפי קורס {url} אתיקה'.\nהבחינות: {names}")
+    known = dict((s, e) for e, s in courses())
+    if slug in known:
+        return f"הקורס הזה כבר ברשימה (שייך ל{_exam_name(known[slug])})."
+    tutor._exec("INSERT INTO tutor_rg_courses (slug, exam, added_at) VALUES (?, ?, ?)",
+                (slug, exam["code"], tutor._now().isoformat()))
+    if exam["status"] != "active":
+        tutor._exec("UPDATE tutor_exams SET status = 'active' WHERE code = ?", (exam["code"],))
+    return (f"הוספתי את הקורס לבחינה {exam['name']}. הוא ייקלט אחרי הקורסים שכבר "
+            "ברשימה, לפי הסדר. הקליטה עצמה רצה מהמחשב שלך, עם ההתחברות שלך לאתר, "
+            "אז הקורס חייב להיות פתוח בחשבון שלך.")
+
+
+def remove_course(text: str) -> str:
+    added = tutor._rows("SELECT exam, slug FROM tutor_rg_courses")
+    slug = course_slug(next(iter(re.findall(r"https://\S+", text)), ""))
+    exam = tutor.resolve_exam(re.sub(r"https://\S+", " ", text))
+    hit = [r for r in added if r["slug"] == slug or (exam and r["exam"] == exam["code"])]
+    if not hit:
+        return ("לא מצאתי קורס כזה בין אלה שהוספת. את שלושת הקורסים הקבועים "
+                "(כלכלה, חשבונאות, סטטיסטיקה ומימון) אי אפשר להסיר מכאן.")
+    for r in hit:
+        tutor._exec("DELETE FROM tutor_rg_courses WHERE slug = ?", (r["slug"],))
+    return ("הסרתי מרשימת הקליטה: " + ", ".join(r["slug"] for r in hit)
+            + ". מה שכבר נקלט נשאר בחומר.")
+
+
+def courses_text() -> str:
+    lines = ["📚 הקורסים ברשימת הקליטה, לפי הסדר:"]
+    for i, (exam, slug) in enumerate(courses(), 1):
+        lines.append(f"{i}. {_exam_name(exam)} — {slug}")
+    lines.append("להוספה: 'הוסיפי קורס <קישור לדף הקורס> <שם הבחינה>'.")
+    return "\n".join(lines)
+
+
+def _exam_name(code: str) -> str:
+    row = tutor._one("SELECT name FROM tutor_exams WHERE code = ?", (code,))
+    return row["name"] if row else code
 
 
 def kv_get(key: str) -> Optional[str]:
@@ -212,9 +282,9 @@ def _download_audio(playlist: str, out: Path) -> None:
 
 # ================================================================ עבודה
 
-async def sync_outline(exam: str) -> int:
+async def sync_outline(exam: str, slug: str = "") -> int:
     """מעדכן את רשימת הנושאים של קורס. הדף ציבורי — לא צריך התחברות."""
-    slug = COURSES.get(exam)
+    slug = slug or dict(courses()).get(exam)
     if not slug:
         return 0
     page = await _get(f"{BASE}/courses/{slug}/")
@@ -237,7 +307,7 @@ async def sync_outline(exam: str) -> int:
 def _next_item() -> Optional[dict]:
     exams = {e["code"]: e for e in tutor.exams(only_active=True)}
     order = sorted(
-        (e for e in exams.values() if e["code"] in COURSES),
+        (e for e in exams.values() if e["code"] in {c for c, _ in courses()}),
         key=lambda e: (not e["target"], tutor._exam_day(e)[0] or datetime.max.date(),
                        e["position"]))
     for e in order:
@@ -352,8 +422,8 @@ async def tick(notify, now: Optional[datetime] = None, force: bool = False) -> s
     item = None
     try:
         if kv_get("rg_synced") != today:
-            for exam in COURSES:
-                await sync_outline(exam)
+            for exam, slug in courses():
+                await sync_outline(exam, slug)
             kv_set("rg_synced", today)
         item = _next_item()
         if item is None:
@@ -569,7 +639,7 @@ def status_text() -> str:
         lines.append("ממתינה להתחברות — /rghelp")
     else:
         lines.append(f"פעילה, בשעות {HOURS}, עד {MAX_PER_DAY} סרטונים בלילה")
-    for exam, slug in COURSES.items():
+    for exam in dict.fromkeys(c for c, _ in courses()):
         e = tutor._one("SELECT name FROM tutor_exams WHERE code = ?", (exam,))
         rows = {r["state"]: r["n"] for r in tutor._rows(
             "SELECT state, COUNT(*) AS n FROM tutor_rg_items WHERE exam = ? AND "

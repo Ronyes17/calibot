@@ -7,6 +7,10 @@
 
 הציור ב-PyMuPDF, שכבר מותקן לקריאת החוברות, בלי תלות חדשה. על התרשים
 עצמו יש סימונים קצרים (P, Q, D, S); השמות המלאים בעברית מופיעים בכיתוב.
+
+טבלאות — "טבלה של מאזן לדוגמה": מאזן, דוח רווח והפסד, פקודת יומן, לוח
+סילוקין. אותו רעיון: המודל מחזיר כותרות ושורות, והקוד מצייר טבלה מימין
+לשמאל. הגופן העברי (DejaVu Sans) מגיע עם הקוד בתיקיית assets.
 """
 
 import logging
@@ -27,6 +31,7 @@ GREY = (0.45, 0.45, 0.45)
 MAX_CURVES, MAX_POINTS, MAX_MARKS = 6, 60, 6
 HEBREW = re.compile(r"[\u0590-\u05FF]")
 FONT_PATHS = [
+    str(Path(__file__).parent / "assets" / "DejaVuSans.ttf"),     # מגיע עם הקוד
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -278,6 +283,162 @@ def render(spec: dict) -> tuple[bytes, list[str]]:
     return png, legend
 
 
+# ================================================================ טבלאות
+
+MAX_COLS, MAX_ROWS, CELL_CHARS = 7, 32, 46
+TOTAL = re.compile(r"^\s*(סה\"כ|סה״כ|סך הכל|סך הכול|סיכום|יתרה|רווח נקי|total)", re.I)
+NUMERIC = re.compile(r"^[\s()₪$%\-–+.,\d]+$")
+
+TABLE_PROMPT = (
+    "רון לומד לבחינת הרישוי בנושא {exam} וביקש טבלה: {topic}.\n"
+    "החזירי JSON בלבד, בלי טקסט נוסף, במבנה:\n"
+    '{{"title": "כותרת קצרה", "columns": ["סעיף", "חובה", "זכות"], '
+    '"rows": [["מזומן", "1,000", ""], ["סה\"כ", "1,000", "1,000"]], '
+    '"note": "שתיים-שלוש שורות: מה רואים בטבלה ומה חשוב לזכור"}}\n'
+    "כללים: עד {cols} עמודות ועד {rows} שורות. העמודה הראשונה היא שם הסעיף. "
+    "מספרים כמחרוזות עם פסיקים; מספר שלילי בסוגריים. שורת סיכום מתחילה במילה "
+    'סה"כ. שורה שהיא כותרת של קבוצה (למשל "נכסים שוטפים"): שם בעמודה הראשונה '
+    "ושאר התאים ריקים. הסכומים חייבים להתאזן ולהסתכם נכון — חשבי לפני שאת "
+    "כותבת. היצמדי לחומר הקורס כשהוא נתון.\n\nחומר הקורס:\n{context}"
+)
+
+
+def clean_table(spec) -> Optional[dict]:
+    if not isinstance(spec, dict):
+        return None
+    cols = [_label(c, CELL_CHARS) for c in (spec.get("columns") or [])][:MAX_COLS]
+    rows = []
+    for r in (spec.get("rows") or [])[:MAX_ROWS]:
+        if isinstance(r, (list, tuple)) and any(str(c or "").strip() for c in r):
+            cells = [_label(c, CELL_CHARS) for c in r][:len(cols) or MAX_COLS]
+            rows.append(cells)
+    if not rows:
+        return None
+    width = max(len(cols), max(len(r) for r in rows))
+    if width < 2:
+        return None
+    cols = cols + [""] * (width - len(cols)) if cols else []
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    return {"title": _label(spec.get("title"), 80), "columns": cols, "rows": rows,
+            "note": _label(spec.get("note"), 500)}
+
+
+def render_table(spec: dict) -> bytes:
+    """טבלה מימין לשמאל: העמודה הראשונה בצד ימין, מספרים מיושרים לשמאל התא."""
+    import fitz
+    font_file = _font_path()
+    font = fitz.Font(fontfile=font_file) if font_file else fitz.Font("helv")
+    kwargs = {"fontfile": font_file, "fontname": "F0"} if font_file else {"fontname": "helv"}
+    size, pad, row_h, margin = 13, 12, 30, 24
+    title_h = 44 if spec["title"] else 0
+    lines = ([spec["columns"]] if spec["columns"] else []) + spec["rows"]
+    n = len(lines[0])
+
+    def shown(cell: str) -> str:
+        return visual(cell)
+
+    widths = [max(font.text_length(shown(line[i]), fontsize=size) for line in lines) + 2 * pad
+              for i in range(n)]
+    widths[0] = max(widths[0], 150)
+    widths = [max(w, 80) for w in widths]
+    table_w = sum(widths)
+    page_w, page_h = table_w + 2 * margin, title_h + len(lines) * row_h + 2 * margin
+    doc = fitz.open()
+    page = doc.new_page(width=page_w, height=page_h)
+    page.draw_rect(page.rect, color=None, fill=(1, 1, 1))
+
+    def put(x_right: float, x_left: float, baseline: float, cell: str,
+            align: str, color=(0, 0, 0), fsize: float = size):
+        s = shown(cell)
+        w = font.text_length(s, fontsize=fsize)
+        x = x_right - pad - w if align == "right" else x_left + pad
+        page.insert_text(fitz.Point(x, baseline), s, fontsize=fsize, color=color, **kwargs)
+
+    if spec["title"]:
+        s = shown(spec["title"])
+        w = font.text_length(s, fontsize=16)
+        page.insert_text(fitz.Point((page_w - w) / 2, margin + 20), s, fontsize=16, **kwargs)
+
+    right, top = page_w - margin, margin + title_h
+    edges = [right]                                    # גבולות העמודות, מימין לשמאל
+    for w in widths:
+        edges.append(edges[-1] - w)
+    for r, line in enumerate(lines):
+        y = top + r * row_h
+        header = bool(spec["columns"]) and r == 0
+        total = bool(TOTAL.match(line[0]))
+        group = not header and not any(c.strip() for c in line[1:])
+        if header or total or group:
+            fill = (0.86, 0.90, 0.96) if header else (0.94, 0.94, 0.94)
+            page.draw_rect(fitz.Rect(edges[-1], y, right, y + row_h), color=None, fill=fill)
+        for i, cell in enumerate(line):
+            if not cell:
+                continue
+            numeric = bool(NUMERIC.match(cell)) and i > 0
+            put(edges[i], edges[i + 1], y + row_h - 10, cell,
+                "left" if numeric else "right",
+                (0.10, 0.20, 0.45) if header else (0, 0, 0))
+        if total:
+            page.draw_line(fitz.Point(edges[-1], y), fitz.Point(right, y), width=1.3)
+    for r in range(len(lines) + 1):
+        y = top + r * row_h
+        page.draw_line(fitz.Point(edges[-1], y), fitz.Point(right, y),
+                       color=(0.70, 0.70, 0.70), width=0.6)
+    for x in edges:
+        page.draw_line(fitz.Point(x, top), fitz.Point(x, top + len(lines) * row_h),
+                       color=(0.70, 0.70, 0.70), width=0.6)
+    page.draw_rect(fitz.Rect(edges[-1], top, right, top + len(lines) * row_h),
+                   color=(0.25, 0.25, 0.25), width=1.1)
+    png = page.get_pixmap(dpi=150).tobytes("png")
+    doc.close()
+    return png
+
+
+def table_as_text(spec: dict) -> str:
+    """גיבוי כשאי אפשר לצייר (אין גופן עברי): שורה לכל שורת טבלה."""
+    lines = [spec["title"]] if spec["title"] else []
+    if spec["columns"]:
+        lines.append(" | ".join(spec["columns"]))
+    lines += [" | ".join(r) for r in spec["rows"]]
+    return "\n".join(lines)
+
+
+async def send_table_spec(chat_id: int, spec: dict, extra: str = "") -> bool:
+    """מצייר ושולח טבלה שכבר נוקתה. False = לא נשלחה תמונה."""
+    caption = "\n".join(x for x in ("📊 " + (spec["title"] or "טבלה"), spec["note"], extra) if x)
+    if not _font_path():
+        return False
+    try:
+        png = render_table(spec)
+    except Exception:
+        logger.exception("ציור טבלה נכשל")
+        return False
+    return await _send_photo(chat_id, png, caption)
+
+
+async def send_table(chat_id: int, topic: str, exam: Optional[dict] = None) -> str:
+    from app import db, features, tutor_teach
+    code = exam["code"] if exam else ""
+    hits = tutor.search_content(topic, code, limit=3)
+    context = "\n\n---\n".join(f"[{h['title']}]\n{h['content'][:2500]}" for h in hits)
+    code = hits[0]["exam"] if hits else code
+    raw = await tutor._llm(TABLE_PROMPT.format(
+        exam=tutor_teach._exam_name(code or None), topic=topic, cols=MAX_COLS, rows=MAX_ROWS,
+        context=context or "(הנושא לא נמצא בחומר שנקלט; בני לפי הידע המקובל בתחום)"),
+        max_tokens=3000)
+    if not raw:
+        return "המודל עמוס כרגע. נסה שוב בעוד דקה."
+    spec = clean_table(tutor._parse_json(raw))
+    if spec is None:
+        return "לא הצלחתי להכין טבלה לנושא הזה. נסה לנסח אחרת, למשל 'טבלה של מאזן לדוגמה'."
+    extra = "" if hits else "(הנושא לא נמצא בחומר הקורס שנקלט — דוגמה כללית.)"
+    if not await send_table_spec(chat_id, spec, extra):
+        await features.send_long(chat_id, "📊 " + table_as_text(spec)
+                                 + ("\n\n" + spec["note"] if spec["note"] else ""))
+    db.add_message(chat_id, "assistant", "[טבלה] " + table_as_text(spec)[:800])
+    return ""
+
+
 # ================================================================ שליחה ופקודות
 
 async def _send_photo(chat_id: int, png: bytes, caption: str) -> bool:
@@ -332,10 +493,18 @@ async def send_chart(chat_id: int, topic: str, exam: Optional[dict] = None) -> s
 CHART_RE = r"^(תרשים|גרף|תציירי( לי)?|ציירי( לי)?|תראי לי (תרשים|גרף))\s*(של|על|את)?\s*"
 
 
+TABLE_RE = r"^(טבלה|טבלת|תראי לי טבלה|תכיני( לי)? טבלה)\s*(של|על|את)?\s*"
+
+
 async def quick(chat_id: int, t: str) -> Optional[str]:
+    from app import tutor_teach
+    if re.search(TABLE_RE, t):
+        topic, exam = tutor_teach._topic_of(t, TABLE_RE)
+        if not topic:
+            return "טבלה של מה? למשל: 'טבלה של מאזן לדוגמה' או 'טבלה של פקודת יומן לרכישת מלאי'."
+        return await send_table(chat_id, topic, exam)
     if not re.search(CHART_RE, t):
         return None
-    from app import tutor_teach
     topic, exam = tutor_teach._topic_of(t, CHART_RE)
     if not topic:
         return "תרשים של מה? למשל: 'תרשים של ביקוש והיצע' או 'גרף של עקומת התמורה'."
@@ -348,7 +517,13 @@ async def study_chart(topic: str, exam: str = "") -> str:
     return tutor_teach._quiet(await send_chart(tutor._owner, topic, e), "התרשים נשלח.")
 
 
-READ_EXECUTORS = {"study_chart": study_chart}
+async def study_table(topic: str, exam: str = "") -> str:
+    from app import tutor_teach
+    e = tutor.resolve_exam(exam) if exam else None
+    return tutor_teach._quiet(await send_table(tutor._owner, topic, e), "הטבלה נשלחה.")
+
+
+READ_EXECUTORS = {"study_chart": study_chart, "study_table": study_table}
 READ = set(READ_EXECUTORS)
 
 TOOLS = [
@@ -356,6 +531,11 @@ TOOLS = [
         "מצייר ושולח תרשים של עקומות בנושא מהבחינות: ביקוש והיצע, עקומת תמורה, "
         "עלויות, קו שוק ההון וכדומה. 'תציירי לי את X', 'איך נראה הגרף של X'."), {
         "topic": {"type": "string", "description": "מה לצייר"}, "exam": tutor._EXAM},
+        ["topic"]),
+    tutor._fn("study_table", (
+        "מכין ושולח טבלה כתמונה: מאזן, דוח רווח והפסד, פקודת יומן, לוח סילוקין, "
+        "השוואה בין מושגים. 'תראי לי מאזן לדוגמה', 'טבלה של X'."), {
+        "topic": {"type": "string", "description": "איזו טבלה"}, "exam": tutor._EXAM},
         ["topic"]),
 ]
 
