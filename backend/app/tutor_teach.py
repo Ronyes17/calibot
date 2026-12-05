@@ -19,8 +19,10 @@
 כל ההסברים נשענים על החומר שנקלט; כשהנושא לא בחומר, ניקול אומרת זאת.
 """
 
+import asyncio
 import json
 import logging
+import os
 import random
 import re
 import shutil
@@ -175,11 +177,31 @@ LESSON_PROMPT = (
     "שוב. היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים שלא מופיעים "
     "בו. אחרי חמישה-שישה צעדים, או כשהנושא כוסה, סכמי בשלוש נקודות קצרות וכתבי "
     "בשורה האחרונה בדיוק: [סוף]\n"
-    "כשטבלה מבהירה את הצעד (מאזן, דוח, פקודת יומן, לוח סילוקין, השוואה) — ורק "
-    "אז — הוסיפי בשורה נפרדת בסוף התשובה, אחרי השאלה, [טבלה] ואחריה JSON: "
-    '{{"title": "...", "columns": ["..."], "rows": [["...", "..."]]}}. מספרים '
-    "כמחרוזות, והסכומים חייבים להסתכם נכון.\n\n"
+    "{visual}\n\n"
     "חומר הקורס:\n{context}\n\nהשיחה עד כה:\n{dialogue}\n\nהתור שלך:"
+)
+
+
+VISUAL_RULES = (
+    "לכל הסבר צרפי המחשה חזותית אחת שמראה בדיוק את מה שהסברת, עם אותם מספרים. "
+    "כתבי אותה בשורה נפרדת בסוף התשובה, אחרי הכול: [המחשה] ואחריה JSON מאחד "
+    "משלושת הסוגים:\n"
+    "עקומות — קשר בין שני גדלים (ביקוש והיצע, עקומת תמורה, עלויות, ערך לאורך זמן): "
+    '{"type": "chart", "title": "...", "x": {"label": "Q", "name": "כמות"}, '
+    '"y": {"label": "P", "name": "מחיר"}, "numbers": false, "curves": [{"label": "D", '
+    '"name": "ביקוש", "points": [[0, 10], [10, 0]], "dashed": false}], "marks": '
+    '[{"x": 5, "y": 5, "label": "E", "name": "שיווי משקל"}]}\n'
+    "label הוא סימון קצר באותיות לטיניות, name השם בעברית; קו ישר שתי נקודות, קו "
+    "עקום 10 עד 15 נקודות מחושבות; מצב קודם של עקומה שזזה: dashed=true; "
+    "numbers=true רק בדוגמה מספרית.\n"
+    "טבלה — מספרים, דוח, פקודת יומן, או השוואה בין מושגים: "
+    '{"type": "table", "title": "...", "columns": ["..."], "rows": [["...", "..."]]}\n'
+    "מספרים כמחרוזות, והסכומים חייבים להסתכם נכון.\n"
+    "זרימה — תהליך או שרשרת של סיבה ותוצאה, שלושה עד שישה שלבים קצרים: "
+    '{"type": "flow", "title": "...", "steps": ["הריבית עולה", "ההלוואות מתייקרות", '
+    '"הביקוש יורד"]}\n'
+    "בחרי בסוג שמתאים לתוכן. ותרי על ההמחשה רק כשאין מה להראות (למשל משוב של "
+    "משפט אחד על תשובה)."
 )
 
 
@@ -216,39 +238,51 @@ def _json_span(text: str, start: int) -> Optional[tuple[int, int]]:
     return None
 
 
-def _split_table(reply: str) -> tuple[str, Optional[dict]]:
+_VISUAL_TAGS = ("[המחשה]", "[טבלה]", "[תרשים]", "[זרימה]")
+
+
+def _split_visual(reply: str) -> tuple[str, Optional[tuple[str, dict]]]:
     """
-    מוציא מהתשובה את הטבלה שהמודל צירף, בכל מקום שבו היא מופיעה: אחרי
-    [טבלה], או כאובייקט JSON עם columns ו-rows באמצע הטקסט. הטקסט שלפני
-    ואחרי נשאר. JSON שאינו טבלה תקינה נמחק ולא מוצג לרון.
+    מוציא מהתשובה את ההמחשה שהמודל צירף, בכל מקום שבו היא מופיעה: אחרי תג,
+    או כאובייקט JSON חשוף באמצע הטקסט. מחזיר (טקסט נקי, (סוג, מפרט) או None).
+    JSON שאינו המחשה תקינה נמחק ולא מוצג לרון.
     """
     from app import tutor_chart
-    tag = reply.find("[טבלה]")
-    probe = tag if tag >= 0 else None
+
+    def strip_tags(text: str) -> str:
+        for tag in _VISUAL_TAGS:
+            text = text.replace(tag, "")
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+    tags = [(reply.find(t), t) for t in _VISUAL_TAGS if t in reply]
+    tag_at, tag = min(tags) if tags else (-1, "")
+    probe = tag_at if tag_at >= 0 else None
     if probe is None:
-        m = re.search(r'\{\s*"(title|columns|rows)"', reply)
+        m = re.search(r'\{\s*"(type|title|columns|rows|curves|steps)"', reply)
         probe = m.start() if m else None
     if probe is None:
         return reply.strip(), None
     span = _json_span(reply, probe)
-    if span is None or (tag >= 0 and reply[tag + 6:span[0]].strip()):
+    if span is None or (tag_at >= 0 and reply[tag_at + len(tag):span[0]].strip()):
         # תג בלי JSON צמוד, או JSON קטוע: מורידים את התג ואת השארית השבורה
         cut = reply[:probe] if span is None and "{" in reply[probe:] else reply
-        return cut.replace("[טבלה]", "").strip(), None
-    table = tutor_chart.clean_table(tutor._parse_json(reply[span[0]:span[1]]))
-    before = reply[:tag if tag >= 0 else span[0]].rstrip()
+        return strip_tags(cut), None
+    data = tutor._parse_json(reply[span[0]:span[1]])
+    before = reply[:tag_at if tag_at >= 0 else span[0]].rstrip()
     after = reply[span[1]:].strip()
-    text = (before + ("\n\n" + after if after else "")).replace("[טבלה]", "").strip()
-    return text, table
+    text = strip_tags(before + ("\n\n" + after if after else ""))
+    return text, tutor_chart.clean_visual(data)
 
 
-async def _send_table(chat_id: int, table: Optional[dict]) -> None:
-    """הטבלה נשלחת אחרי הטקסט, כתמונה; בלי גופן עברי — כטקסט."""
-    if not table:
+async def _send_visual(chat_id: int, visual: Optional[tuple[str, dict]]) -> None:
+    """ההמחשה נשלחת אחרי הטקסט, כתמונה. כשל בציור לא עוצר את השיעור."""
+    if not visual:
         return
-    from app import features, tutor_chart
-    if not await tutor_chart.send_table_spec(chat_id, table):
-        await features.send_long(chat_id, "📊 " + tutor_chart.table_as_text(table))
+    from app import tutor_chart
+    try:
+        await tutor_chart.send_visual(chat_id, *visual)
+    except Exception:
+        logger.exception("שליחת המחשה נכשלה")
 
 
 async def _lesson_turn(chat_id: int, state: dict, student: Optional[str]) -> None:
@@ -257,26 +291,26 @@ async def _lesson_turn(chat_id: int, state: dict, student: Optional[str]) -> Non
         history.append({"r": "s", "x": student[:1500]})
     reply = await tutor._llm(LESSON_PROMPT.format(
         exam=_exam_name(state["exam"]), topic=state["topic"],
-        context=(state["context"] or "")[:12000], dialogue=_dialogue(history)),
-        max_tokens=2000)
+        context=(state["context"] or "")[:12000], dialogue=_dialogue(history),
+        visual=VISUAL_RULES), max_tokens=3000)
     if not reply:
         _save(chat_id, "lesson", state["exam"], state["topic"], state["context"], history)
         await _say(chat_id, BUSY, LESSON_TAG)
         return
     done = "[סוף]" in reply
-    reply, table = _split_table(reply.replace("[סוף]", ""))
+    reply, visual = _split_visual(reply.replace("[סוף]", ""))
     history.append({"r": "t", "x": reply})
     if done:
         _clear(chat_id)
         await _say(chat_id, "🎓 " + reply + "\n\nסיימנו את השיעור. לתרגול: 'תני לי שאלה'.")
-        await _send_table(chat_id, table)
+        await _send_visual(chat_id, visual)
     else:
         _save(chat_id, "lesson", state["exam"], state["topic"], state["context"], history)
         first = len(history) == 1
         await _say(chat_id, "🎓 " + reply
                    + ("\n\n(ענה בחופשיות, בכתב או בקול. לעצירה: 'מספיק'.)" if first else ""),
                    LESSON_TAG)
-        await _send_table(chat_id, table)
+        await _send_visual(chat_id, visual)
 
 
 async def start_lesson(chat_id: int, topic: str = "", exam: Optional[dict] = None) -> str:
@@ -382,7 +416,7 @@ DIAGNOSE_PROMPT = (
     "הכלל: העיקרון שמכריע את השאלה, במשפט אחד.\n"
     "בפעם הבאה: איך לזהות שאלה מהסוג הזה ומה לבדוק קודם.\n"
     "אל תמציאי נתונים. אם אי אפשר לדעת למה בחר כך — אמרי מה ההבדל המכריע בין "
-    "התשובה שלו לנכונה.\n\nהשאלה:\n{stem}\n\nהתשובות:\n{options}\n\n"
+    "התשובה שלו לנכונה.\n{visual}\n\nהשאלה:\n{stem}\n\nהתשובות:\n{options}\n\n"
     "רון בחר: {chosen}\nהתשובה הנכונה: {correct}\nההסבר הקיים: {explanation}"
 )
 
@@ -396,9 +430,13 @@ async def diagnose(chat_id: int, q: dict, choice: int) -> None:
         exam=_exam_name(q["exam"]), stem=q["stem"], options=listing,
         chosen=f"{tutor.LETTERS[choice]}. {options[choice]}",
         correct=f"{tutor.LETTERS[q['correct']]}. {options[q['correct']]}",
-        explanation=q.get("explanation") or "אין"), max_tokens=1500)
-    await _say(chat_id, ("🔍 " + reply + "\n\nאם חשבת אחרת, כתוב לי איך הגעת לתשובה.")
-               if reply else "המודל עמוס כרגע. נסה שוב בעוד דקה.")
+        explanation=q.get("explanation") or "אין", visual=VISUAL_RULES), max_tokens=2500)
+    if not reply:
+        await _say(chat_id, "המודל עמוס כרגע. נסה שוב בעוד דקה.")
+        return
+    reply, visual = _split_visual(reply)
+    await _say(chat_id, "🔍 " + reply + "\n\nאם חשבת אחרת, כתוב לי איך הגעת לתשובה.")
+    await _send_visual(chat_id, visual)
 
 
 def _open_mistakes(exam_code: str = "") -> list[dict]:
@@ -451,17 +489,79 @@ async def practice_mistake(chat_id: int) -> str:
 # ================================================================ שיעור שמע
 
 AUDIO_PROMPT = (
-    "כתבי תסריט לשיעור שמע של כחמש דקות (בערך 600 מילים) בעברית מדוברת, לרון שלומד "
-    "לבחינת הרישוי בנושא {exam}. הנושא: {topic}.\n"
-    "הטקסט יוקרא בקול, לכן: בלי Markdown, בלי רשימות, בלי סוגריים ובלי סימנים. "
-    "מספרים ונוסחאות כתבי במילים. משפטים קצרים. פתחי במשפט אחד על מה נלמד, הסבירי "
-    "את הרעיונות לפי הסדר עם דוגמה אחת פשוטה, וסיימי בשלוש נקודות לזכור. "
-    "היצמדי לחומר הקורס שלמטה ואל תוסיפי מידע שלא מופיע בו.\n\nחומר הקורס:\n{context}"
+    "כתבי תסריט לשיעור שמע של כחמש דקות (בערך 600 מילים), לרון שלומד לבחינת "
+    "הרישוי בנושא {exam}. הנושא: {topic}.\n"
+    "זה לא טקסט לקריאה אלא דיבור: כתבי בדיוק כמו שמורה פרטית טובה מדברת עם תלמיד "
+    "אחד שיושב מולה. כלומר:\n"
+    "- פני לרון בגוף שני ובשמו מדי פעם. שאלי אותו שאלות ('אז מה קורה כשהמחיר "
+    "עולה?') ועני עליהן אחרי רגע.\n"
+    "- שפה יומיומית: 'בוא נראה', 'תחשוב על זה ככה', 'שים לב', 'עכשיו החלק החשוב'. "
+    "בלי 'ראשית', 'שנית', 'לסיכום', 'כפי שצוין' ובלי ניסוחים של ספר לימוד.\n"
+    "- משפטים קצרים, ומדי פעם משפט של שלוש-ארבע מילים. פסיקים במקומות שבהם "
+    "נושמים. כל רעיון בפסקה משלו, ושורה ריקה בין פסקאות.\n"
+    "- דוגמה אחת מהחיים (מכולת, משכורת, משכנתה), עם מספרים עגולים.\n"
+    "- חזרי על הרעיון המרכזי במילים אחרות לפני שממשיכים הלאה.\n"
+    "- הכול במילים: מספרים, אחוזים, סימנים ונוסחאות ('מחיר כפול כמות', 'עשרה "
+    "אחוזים'). בלי ראשי תיבות, בלי סוגריים, בלי רשימות ובלי Markdown.\n"
+    "- סיימי בשתיים-שלוש נקודות שכדאי שיישארו לו בראש, ומשפט פרידה קצר.\n"
+    "היצמדי לחומר הקורס שלמטה ואל תוסיפי מידע שלא מופיע בו.\n\n"
+    "חומר הקורס:\n{context}"
 )
 
+# הקראה: קטעים קצרים נשמעים טבעיים יותר מטקסט ארוך אחד, ויש הפסקה בין פסקאות
+AUDIO_CHUNK = 650
+PAUSE_SEC = 0.55
+EDGE_RATE = os.getenv("TTS_LESSON_RATE", "-7%")       # קצת יותר לאט מברירת המחדל
+LESSON_STYLE = os.getenv(
+    "TTS_GEMINI_LESSON_STYLE",
+    "הקריאי בעברית כמו מורה פרטית שמסבירה לתלמיד אחד, בחום ובנחת, בקצב רגוע "
+    "ועם הפסקות טבעיות:")
+SAMPLE_RATE = 24000
 
-async def _synthesize_long(text: str) -> Optional[bytes]:
-    """טקסט ארוך -> mp3 עם edge-tts. None כשאין סינתזה."""
+
+def speech_chunks(script: str, limit: int = AUDIO_CHUNK) -> list[str]:
+    """מחלק תסריט לקטעי הקראה: לפי פסקאות, ופסקה ארוכה לפי משפטים."""
+    chunks = []
+    for para in re.split(r"\n\s*\n", script):
+        para = re.sub(r"\s+", " ", para).strip()
+        if not para:
+            continue
+        current = ""
+        for sentence in re.split(r"(?<=[.!?])\s+", para):
+            if current and len(current) + len(sentence) + 1 > limit:
+                chunks.append(current)
+                current = sentence
+            else:
+                current = f"{current} {sentence}".strip()
+        if current:
+            chunks.append(current)
+    return chunks
+
+
+async def _ffmpeg(args: list, data: Optional[bytes] = None) -> Optional[bytes]:
+    from app import tts
+    if not tts._FFMPEG:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        tts._FFMPEG, "-hide_banner", "-loglevel", "error", *args,
+        stdin=asyncio.subprocess.PIPE if data is not None else None,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate(data)
+    return out if proc.returncode == 0 and out else None
+
+
+def _communicate(text: str):
+    """edge-tts בקצב רגוע; גרסה ישנה בלי פרמטר הקצב מקבלת את ברירת המחדל."""
+    import edge_tts
+    from app import tts
+    try:
+        return edge_tts.Communicate(text, tts.VOICE, rate=EDGE_RATE)
+    except (TypeError, ValueError):
+        return edge_tts.Communicate(text, tts.VOICE)
+
+
+async def _edge_pcm(text: str) -> Optional[bytes]:
+    """קטע אחד בקול של edge-tts, כ-PCM. None בכשל."""
     try:
         import edge_tts
     except ImportError:
@@ -469,14 +569,65 @@ async def _synthesize_long(text: str) -> Optional[bytes]:
     from app import tts
     tmp = Path(tempfile.mkdtemp())
     try:
-        out = tmp / "lesson.mp3"
-        await edge_tts.Communicate(text, tts.VOICE).save(str(out))
-        return out.read_bytes()
+        mp3 = tmp / "part.mp3"
+        await _communicate(text).save(str(mp3))
+        return await _ffmpeg(["-i", str(mp3), "-f", "s16le", "-ar", str(SAMPLE_RATE),
+                              "-ac", "1", "pipe:1"])
     except Exception as exc:
-        logger.warning("סינתזת שיעור שמע נכשלה: %s", exc)
+        logger.warning("הקראת קטע נכשלה: %s", exc)
         return None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+async def _voice_parts(chunks: list[str], engine) -> Optional[list[bytes]]:
+    parts = []
+    for chunk in chunks:
+        pcm = await engine(chunk)
+        if not pcm:
+            return None                 # קול אחד לכל השיעור: לא מערבבים מנועים
+        parts.append(pcm)
+    return parts
+
+
+async def _synthesize_long(text: str) -> Optional[bytes]:
+    """
+    תסריט -> mp3. כל פסקה מוקראת בנפרד ויש הפסקה קצרה ביניהן. קודם Gemini TTS
+    (קול טבעי, כשהוא מוגדר בשרת), אחרת edge-tts. None כשאין הקראה.
+    """
+    from app import tts
+    chunks = speech_chunks(text)
+    if not chunks:
+        return None
+
+    async def gemini(chunk):
+        return await tts.gemini_pcm(chunk, style=LESSON_STYLE, timeout=120.0)
+
+    parts = None
+    if tts.GEMINI_TTS_MODEL:
+        parts = await _voice_parts(chunks, gemini)
+    if parts is None:
+        parts = await _voice_parts(chunks, _edge_pcm)
+    if parts:
+        silence = b"\x00\x00" * int(SAMPLE_RATE * PAUSE_SEC)
+        mp3 = await _ffmpeg(["-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", "1",
+                             "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "64k",
+                             "-f", "mp3", "pipe:1"], silence.join(parts))
+        if mp3:
+            return mp3
+    # בלי ffmpeg (או כשההמרה נכשלה): הקראה אחת רצופה, כמו קודם
+    try:
+        import edge_tts
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            out = tmp / "lesson.mp3"
+            await _communicate("\n\n".join(chunks)).save(str(out))
+            return out.read_bytes()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        logger.warning("סינתזת שיעור שמע נכשלה: %s", exc)
+        return None
 
 
 async def _send_audio(chat_id: int, audio: bytes, title: str) -> bool:
@@ -504,7 +655,7 @@ async def _audio_job(chat_id: int, topic: str, context: str, code: Optional[str]
             await features.send_long(chat_id, "המודל עמוס כרגע — שיעור השמע לא הוכן. "
                                               "נסה שוב בעוד כמה דקות.")
             return
-        script = re.sub(r"[*_#`>\[\]]", "", script).strip()
+        script = re.sub(r"[*_#`>\[\]()]", "", script).strip()
         audio = await _synthesize_long(script)
         if audio and await _send_audio(chat_id, audio, f"שיעור שמע: {topic}"):
             return

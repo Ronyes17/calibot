@@ -35,15 +35,17 @@ GEMINI_TTS_STYLE = os.getenv(
     "דברי בעברית, בטון חם, טבעי ושיחתי, כמו עוזרת אישית שמדברת עם חבר:")
 
 
-async def _gemini_tts(text: str) -> Optional[bytes]:
-    """PCM 24kHz מ-Gemini -> OGG/Opus. None בכשל."""
+async def gemini_pcm(text: str, style: Optional[str] = None,
+                     timeout: float = 30.0) -> Optional[bytes]:
+    """PCM 24kHz מונו מ-Gemini TTS. None כשהוא לא מוגדר או נכשל."""
     key = os.getenv("GEMINI_API_KEY", "")
     if not (GEMINI_TTS_MODEL and key and _FFMPEG):
         return None
     import base64
     import httpx
+    style = GEMINI_TTS_STYLE if style is None else style
     body = {
-        "contents": [{"parts": [{"text": f"{GEMINI_TTS_STYLE}\n{text}"}]}],
+        "contents": [{"parts": [{"text": f"{style}\n{text}" if style else text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {"voiceConfig": {
@@ -51,7 +53,7 @@ async def _gemini_tts(text: str) -> Optional[bytes]:
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{GEMINI_TTS_MODEL}:generateContent",
@@ -60,9 +62,16 @@ async def _gemini_tts(text: str) -> Optional[bytes]:
             logger.warning("Gemini TTS %s: %s", resp.status_code, resp.text[:300])
             return None
         part = resp.json()["candidates"][0]["content"]["parts"][0]
-        pcm = base64.b64decode(part["inlineData"]["data"])
+        return base64.b64decode(part["inlineData"]["data"])
     except Exception as exc:
         logger.warning("Gemini TTS נכשל: %s", exc)
+        return None
+
+
+async def _gemini_tts(text: str) -> Optional[bytes]:
+    """PCM 24kHz מ-Gemini -> OGG/Opus. None בכשל."""
+    pcm = await gemini_pcm(text)
+    if not pcm:
         return None
     proc = await asyncio.create_subprocess_exec(
         _FFMPEG, "-hide_banner", "-loglevel", "error",
