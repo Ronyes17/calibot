@@ -439,6 +439,100 @@ async def send_table(chat_id: int, topic: str, exam: Optional[dict] = None) -> s
     return ""
 
 
+# ================================================================ תרשים זרימה
+
+MAX_STEPS, STEP_CHARS = 7, 60
+
+
+def clean_flow(spec) -> Optional[dict]:
+    if not isinstance(spec, dict):
+        return None
+    steps = [_label(s, STEP_CHARS) for s in (spec.get("steps") or []) if str(s or "").strip()]
+    steps = steps[:MAX_STEPS]
+    if len(steps) < 2:
+        return None
+    return {"title": _label(spec.get("title"), 80), "steps": steps,
+            "note": _label(spec.get("note"), 500)}
+
+
+def render_flow(spec: dict) -> bytes:
+    """שלבים בתיבות, מלמעלה למטה, עם חץ בין שלב לשלב."""
+    import fitz
+    font_file = _font_path()
+    font = fitz.Font(fontfile=font_file) if font_file else fitz.Font("helv")
+    kwargs = {"fontfile": font_file, "fontname": "F0"} if font_file else {"fontname": "helv"}
+    size, box_h, gap, margin = 15, 46, 34, 28
+    shown = [visual(s) for s in spec["steps"]]
+    box_w = max(260, max(font.text_length(s, fontsize=size) for s in shown) + 48)
+    title_h = 46 if spec["title"] else 0
+    page_w = box_w + 2 * margin
+    page_h = title_h + len(shown) * box_h + (len(shown) - 1) * gap + 2 * margin
+    doc = fitz.open()
+    page = doc.new_page(width=page_w, height=page_h)
+    page.draw_rect(page.rect, color=None, fill=(1, 1, 1))
+    if spec["title"]:
+        t = visual(spec["title"])
+        w = font.text_length(t, fontsize=16)
+        page.insert_text(fitz.Point(max((page_w - w) / 2, 4), margin + 20), t,
+                         fontsize=16, **kwargs)
+    cx = page_w / 2
+    for i, s in enumerate(shown):
+        top = margin + title_h + i * (box_h + gap)
+        color = COLORS[i % len(COLORS)]
+        fill = tuple(1 - (1 - c) * 0.14 for c in color)
+        page.draw_rect(fitz.Rect(margin, top, margin + box_w, top + box_h),
+                       color=color, fill=fill, width=1.4, radius=0.25)
+        w = font.text_length(s, fontsize=size)
+        page.insert_text(fitz.Point(cx - w / 2, top + box_h / 2 + 5), s,
+                         fontsize=size, **kwargs)
+        if i < len(shown) - 1:
+            y0, y1 = top + box_h + 4, top + box_h + gap - 4
+            page.draw_line(fitz.Point(cx, y0), fitz.Point(cx, y1), color=GREY, width=1.6)
+            page.draw_line(fitz.Point(cx, y1), fitz.Point(cx - 6, y1 - 8), color=GREY, width=1.6)
+            page.draw_line(fitz.Point(cx, y1), fitz.Point(cx + 6, y1 - 8), color=GREY, width=1.6)
+    png = page.get_pixmap(dpi=150).tobytes("png")
+    doc.close()
+    return png
+
+
+# ================================================================ המחשה מצורפת להסבר
+
+def clean_visual(data) -> Optional[tuple[str, dict]]:
+    """(סוג, מפרט נקי) מתוך מה שהמודל צירף להסבר. None = לא ניתן לציור."""
+    if not isinstance(data, dict):
+        return None
+    kind = str(data.get("type") or "").lower()
+    order = {"chart": ["chart"], "table": ["table"], "flow": ["flow"]}.get(
+        kind, ["chart" if "curves" in data else "", "table" if "rows" in data else "",
+               "flow" if "steps" in data else ""])
+    cleaners = {"chart": clean, "table": clean_table, "flow": clean_flow}
+    for name in order + ["chart", "table", "flow"]:
+        spec = cleaners[name](data) if name else None
+        if spec:
+            return name, spec
+    return None
+
+
+async def send_visual(chat_id: int, kind: str, spec: dict) -> bool:
+    """מצייר ושולח המחשה. בלי גופן עברי טבלה וזרימה נשלחות כטקסט."""
+    from app import features
+    title = spec.get("title") or ""
+    if kind == "chart":
+        png, legend = render(spec)
+        caption = "\n".join(["📈 " + (title or "תרשים"), *legend])
+        return await _send_photo(chat_id, png, caption)
+    if kind == "table":
+        if await send_table_spec(chat_id, spec):
+            return True
+        await features.send_long(chat_id, "📊 " + table_as_text(spec))
+        return False
+    if _font_path():
+        return await _send_photo(chat_id, render_flow(spec), "🔁 " + (title or "תהליך"))
+    await features.send_long(chat_id, "🔁 " + (title + "\n" if title else "")
+                             + "\n↓\n".join(spec["steps"]))
+    return False
+
+
 # ================================================================ שליחה ופקודות
 
 async def _send_photo(chat_id: int, png: bytes, caption: str) -> bool:

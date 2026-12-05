@@ -249,8 +249,8 @@ def test_table_command_and_text_fallback(fresh, monkeypatch):
 def test_lesson_can_attach_a_table(fresh, monkeypatch):
     unit("יחידה 1 – מאזן", exam="accounting", body="המאזן מציג נכסים מול התחייבויות והון. ")
     llm(monkeypatch, [
-        "המאזן מציג נכסים מול מקורות. מה גדול יותר?\n[טבלה] " + json.dumps(TABLE, ensure_ascii=False),
-        "נכון. ומה קורה כשקונים מלאי?\n[טבלה] {שבור"])
+        "המאזן מציג נכסים מול מקורות. מה גדול יותר?\n[המחשה] " + json.dumps(TABLE, ensure_ascii=False),
+        "נכון. ומה קורה כשקונים מלאי?\n[המחשה] {שבור"])
     assert run(tutor.quick(1, "תלמדי אותי על מאזן")) == ""
     assert [k for k, _ in fresh] == ["long", "photo"]
     assert "[טבלה]" not in fresh[0][1]["text"] and "מה גדול יותר" in fresh[0][1]["text"]
@@ -260,18 +260,83 @@ def test_lesson_can_attach_a_table(fresh, monkeypatch):
     assert tutor_teach._state(1) is not None
 
 
-def test_table_json_anywhere_in_the_reply_is_never_shown_raw():
+def test_visual_json_anywhere_in_the_reply_is_never_shown_raw():
     table = json.dumps(TABLE, ensure_ascii=False)
+    split = tutor_teach._split_visual
     # כמו שקרה בפועל: בלי תג, באמצע התשובה, והשאלה אחרי הטבלה
-    text, spec = tutor_teach._split_table(f"הנה טבלה קטנה:\n\n{table}\n\nמהי העלות האלטרנטיבית?")
-    assert spec["rows"][1] == ["מזומן", "1,000"]
+    text, visual = split(f"הנה טבלה קטנה:\n\n{table}\n\nמהי העלות האלטרנטיבית?")
+    assert visual[0] == "table" and visual[1]["rows"][1] == ["מזומן", "1,000"]
     assert text == "הנה טבלה קטנה:\n\nמהי העלות האלטרנטיבית?"
-    text, spec = tutor_teach._split_table(f"הסבר.\n[טבלה]\n```json\n{table}\n```".replace("```json\n", "").replace("\n```", ""))
-    assert spec and text == "הסבר."
-    text, spec = tutor_teach._split_table(f"הסבר. [טבלה] {table} ומה דעתך?")
-    assert spec and text == "הסבר.\n\nומה דעתך?"
-    text, spec = tutor_teach._split_table('הסבר.\n{"title": "x", "columns": ["a"')       # קטוע
-    assert spec is None and text == "הסבר." and "{" not in text
-    text, spec = tutor_teach._split_table('הסבר.\n{"title": "ריק", "rows": []}\nשאלה?')  # לא טבלה
-    assert spec is None and text == "הסבר.\n\nשאלה?"
-    assert tutor_teach._split_table("טקסט רגיל עם {סוגריים} בלי טבלה") == ("טקסט רגיל עם {סוגריים} בלי טבלה", None)
+    text, visual = split(f"הסבר.\n[טבלה]\n{table}")
+    assert visual and text == "הסבר."
+    text, visual = split(f"הסבר. [המחשה] {table} ומה דעתך?")
+    assert visual and text == "הסבר.\n\nומה דעתך?"
+    text, visual = split('הסבר.\n{"title": "x", "columns": ["a"')                 # קטוע
+    assert visual is None and text == "הסבר." and "{" not in text
+    text, visual = split('הסבר.\n{"title": "ריק", "rows": []}\nשאלה?')            # לא המחשה
+    assert visual is None and text == "הסבר.\n\nשאלה?"
+    assert split("טקסט רגיל עם {סוגריים} בלי המחשה") == ("טקסט רגיל עם {סוגריים} בלי המחשה", None)
+
+
+def test_visual_kinds_chart_table_flow():
+    chart = {"type": "chart", "title": "ביקוש", "curves": [{"label": "D", "name": "ביקוש",
+                                                           "points": [[0, 10], [10, 0]]}]}
+    flow = {"type": "flow", "title": "ריבית", "steps": ["הריבית עולה", "ההלוואות מתייקרות", "הביקוש יורד"]}
+    assert tutor_chart.clean_visual(chart)[0] == "chart"
+    assert tutor_chart.clean_visual(flow) == ("flow", {"title": "ריבית", "steps": flow["steps"], "note": ""})
+    assert tutor_chart.clean_visual({**TABLE, "type": "table"})[0] == "table"
+    assert tutor_chart.clean_visual({"steps": ["א", "ב"]})[0] == "flow"          # בלי type
+    assert tutor_chart.clean_visual({"type": "chart", **TABLE})[0] == "table"    # סוג שגוי: לפי התוכן
+    assert tutor_chart.clean_visual({"type": "flow", "steps": ["רק אחד"]}) is None
+    assert tutor_chart.clean_visual("x") is None
+    png = tutor_chart.render_flow(tutor_chart.clean_flow(flow))
+    assert png[:4] == b"\x89PNG" and len(png) > 3000
+
+
+def test_lesson_and_diagnosis_send_a_visual(fresh, monkeypatch):
+    unit("יחידה 1 – ביקוש", exam="economics", body="עקומת הביקוש יורדת משמאל לימין. ")
+    chart = json.dumps({"type": "chart", "title": "עקומת ביקוש", "curves": [
+        {"label": "D", "name": "ביקוש", "points": [[0, 10], [10, 0]]}]}, ensure_ascii=False)
+    flow = json.dumps({"type": "flow", "title": "המלכודת", "steps": ["מחיר עולה", "כמות יורדת"]},
+                      ensure_ascii=False)
+    prompts = llm(monkeypatch, [f"הביקוש יורד כשהמחיר עולה. למה?\n[המחשה] {chart}",
+                                f"המלכודת: בלבול בין תזוזה לתנועה.\n[המחשה] {flow}"])
+    assert run(tutor.quick(1, "תלמדי אותי על ביקוש")) == ""
+    assert "לכל הסבר צרפי המחשה חזותית" in prompts[0]
+    assert [k for k, _ in fresh] == ["long", "photo"]
+    assert fresh[1][1]["text"].startswith("📈 עקומת ביקוש") and "D — ביקוש" in fresh[1][1]["text"]
+    q = question("mcq")
+    run(tutor_teach.diagnose(1, q, 3))
+    assert fresh[-2][1]["text"].startswith("🔍 המלכודת") and "[המחשה]" not in fresh[-2][1]["text"]
+    assert fresh[-1][0] == "photo" and fresh[-1][1]["text"] == "🔁 המלכודת"
+
+
+def test_speech_chunks_and_voice_pipeline(monkeypatch):
+    script = ("שלום רון. היום נדבר על ביקוש.\n\n" + "זה משפט ארוך למדי על ביקוש והיצע. " * 30
+              + "\n\nזהו, נתראה.")
+    chunks = tutor_teach.speech_chunks(script, limit=200)
+    assert chunks[0] == "שלום רון. היום נדבר על ביקוש." and chunks[-1] == "זהו, נתראה."
+    assert all(len(c) <= 200 for c in chunks) and len(chunks) > 5
+    from app import tts
+    calls = {"gemini": 0, "edge": 0, "encoded": None}
+
+    async def gemini(text, style=None, timeout=30.0):
+        calls["gemini"] += 1
+        return b"g" * 10 if calls["gemini"] < 3 else None          # נופל באמצע
+
+    async def edge(text):
+        calls["edge"] += 1
+        return b"e" * 10
+
+    async def ffmpeg(args, data=None):
+        calls["encoded"] = data
+        return b"mp3"
+    monkeypatch.setattr(tts, "GEMINI_TTS_MODEL", "some-tts-model")
+    monkeypatch.setattr(tts, "gemini_pcm", gemini)
+    monkeypatch.setattr(tutor_teach, "_edge_pcm", edge)
+    monkeypatch.setattr(tutor_teach, "_ffmpeg", ffmpeg)
+    assert run(tutor_teach._synthesize_long("פסקה אחת.\n\nפסקה שתיים.\n\nפסקה שלוש.")) == b"mp3"
+    # הקול הטבעי נפל בקטע השלישי: כל השיעור מוקרא מחדש בקול אחד, עם הפסקות בין הפסקאות
+    assert calls["gemini"] == 3 and calls["edge"] == 3
+    assert calls["encoded"].count(b"e" * 10) == 3 and b"g" not in calls["encoded"]
+    assert len(calls["encoded"]) == 30 + 2 * 2 * int(24000 * tutor_teach.PAUSE_SEC)
