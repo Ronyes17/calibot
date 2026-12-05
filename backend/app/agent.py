@@ -396,6 +396,9 @@ READ_TOOLS |= _tutor.READ
 from app import tutor_rg as _tutor_rg  # noqa: E402
 TOOLS += _tutor_rg.TOOLS
 READ_TOOLS |= _tutor_rg.READ
+from app import tutor_exam as _tutor_exam  # noqa: E402
+TOOLS += _tutor_exam.TOOLS
+READ_TOOLS |= _tutor_exam.READ
 
 # מוזרק מבחוץ כדי שהמודול יישאר נבדק בלי גוגל
 _read_executors: dict = {}
