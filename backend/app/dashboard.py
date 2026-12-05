@@ -19,7 +19,18 @@ DASHBOARD_TOKEN = os.getenv("DASHBOARD_TOKEN", "")
 
 
 def token_ok(key: str) -> bool:
-    return bool(DASHBOARD_TOKEN) and key == DASHBOARD_TOKEN
+    """השוואה בזמן קבוע, כדי שאי אפשר יהיה לגלות את המפתח תו אחרי תו."""
+    import hmac
+    if not DASHBOARD_TOKEN:
+        return False
+    return hmac.compare_digest(str(key or "").encode(), DASHBOARD_TOKEN.encode())
+
+
+if 0 < len(DASHBOARD_TOKEN) < 20:
+    import logging
+    logging.getLogger(__name__).warning(
+        "DASHBOARD_TOKEN קצר (%d תווים). מומלץ מפתח אקראי של 32 תווים ומעלה.",
+        len(DASHBOARD_TOKEN))
 
 
 def _esc(s) -> str:

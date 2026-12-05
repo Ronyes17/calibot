@@ -420,10 +420,39 @@ def _html_to_text(raw: str) -> tuple[str, str]:
     return title, text.strip()
 
 
+def _link_from_owner(url: str) -> bool:
+    """
+    האם רון עצמו נתן את הקישור: האתר הופיע בהודעות האחרונות שלו או בהוראה
+    מתוזמנת שלו, או שזו בדיוק כתובת שחזרה מחיפוש ברשת. קישור שהמודל "המציא"
+    מתוך מייל, מסמך או דף אינטרנט לא נפתח: הוראה שתולה בתוכן כזה יכולה להשתמש
+    בפתיחת קישור כדי להוציא מידע החוצה (הנתונים בתוך הכתובת).
+    """
+    from urllib.parse import urlparse
+    from app import websearch
+    if url in websearch.recent_urls():
+        return True
+    host = (urlparse(url).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host or _owner is None:
+        return False
+    with db.get_conn() as conn:
+        said = [r["content"] for r in conn.execute(
+            "SELECT content FROM messages WHERE chat_id = ? AND role = 'user' "
+            "ORDER BY id DESC LIMIT 30", (_owner,))]
+        said += [r["prompt"] for r in conn.execute(
+            "SELECT prompt FROM scheduled_prompts WHERE chat_id = ? AND active = 1", (_owner,))]
+    return any(host in (text or "").lower() for text in said)
+
+
 async def summarize_link(url: str, focus: str = "") -> str:
     url = (url or "").strip()
     if not url.startswith("http"):
         return "צריך קישור מלא שמתחיל ב-http."
+    if not _link_from_owner(url):
+        return ("לא פתחתי את הקישור: הוא לא הופיע בהודעות של רון ולא חזר מחיפוש ברשת. "
+                "זו הגנה מפני הוראות שמגיעות מתוך מייל, מסמך או דף אינטרנט. אם רון "
+                "רוצה לסכם אותו, בקש ממנו לשלוח את הקישור בעצמו.")
     focus_txt = f", עם דגש על: {focus}" if focus else ""
 
     if YT.search(url):
@@ -438,13 +467,13 @@ async def summarize_link(url: str, focus: str = "") -> str:
         return ("התחלתי לסכם את הסרטון ברקע — הסיכום יגיע בהודעה נפרדת תוך "
                 "כמה דקות. אמור למשתמש בקצרה שזה בטיפול.")
 
+    from app.utils import net
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True,
-                                     headers={"User-Agent": UA}) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            ctype = resp.headers.get("content-type", "")
-            body = resp.content[:8 * 1024 * 1024]
+        body, ctype, _final = await net.fetch(url, 8 * 1024 * 1024,
+                                              headers={"User-Agent": UA})
+    except net.Blocked as exc:
+        logger.warning("קישור נחסם: %s", exc)
+        return f"לא פתחתי את הקישור: {exc}."
     except Exception as exc:
         logger.warning("הורדת קישור נכשלה: %s", exc)
         return f"לא הצלחתי לפתוח את הקישור ({type(exc).__name__})."
@@ -458,7 +487,12 @@ async def summarize_link(url: str, focus: str = "") -> str:
         except Exception as exc:
             return f"לא הצלחתי לקרוא את ה-PDF ({exc})."
     else:
-        title, text = _html_to_text(body.decode(resp.encoding or "utf-8", errors="replace"))
+        charset = re.search(r"charset=([\w-]+)", ctype or "")
+        try:
+            html_text = body.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        except LookupError:
+            html_text = body.decode("utf-8", errors="replace")
+        title, text = _html_to_text(html_text)
 
     text = text.strip()
     if len(text) < 200:

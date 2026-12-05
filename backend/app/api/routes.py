@@ -108,12 +108,30 @@ async def dashboard_view(key: str = "", view: str = "today"):
     from app.config import OWNER_CHAT_ID
 
     if not dash.token_ok(key):
+        await _slow_down()
         return HTMLResponse("<h3>404</h3>", status_code=404)
     if view not in ("today", "week"):
         view = "today"
     html_out = await dash.render(int(OWNER_CHAT_ID), _ex.fetch_events,
                                  view=view, key=key)
-    return HTMLResponse(html_out)
+    # הדף מכיל מידע אישי והמפתח נמצא בכתובת: לא לשמור במטמון, לא להעביר את
+    # הכתובת לאתרים אחרים, לא להציג בתוך מסגרת של אתר אחר, לא לאנדקס.
+    return HTMLResponse(html_out, headers=_PRIVATE_HEADERS)
+
+
+_PRIVATE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+
+
+async def _slow_down() -> None:
+    """מפתח שגוי נענה באיחור, כדי שניחוש שיטתי של המפתח יהיה איטי מאוד."""
+    import asyncio
+    await asyncio.sleep(1.0)
 
 
 _LEGAL_STYLE = ("<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -192,6 +210,7 @@ async def dashboard_chat(payload: dict):
     from app.config import OWNER_CHAT_ID
 
     if not dash.token_ok(payload.get("key", "")):
+        await _slow_down()
         return JSONResponse({"reply": ""}, status_code=404)
     text = (payload.get("text") or "").strip()[:2000]
     if not text:
