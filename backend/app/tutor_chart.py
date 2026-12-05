@@ -128,7 +128,8 @@ def visual(text: str) -> str:
     if not HEBREW.search(text):
         return text
     flipped = text[::-1].translate(str.maketrans("()[]", ")(]["))
-    return re.sub(r"[A-Za-z0-9][A-Za-z0-9.,%+\-=/*^]*",
+    # רצף לטיני/מספרי חוזר לסדרו; סימן בקצה שלו (המקף ב"ל-6") שייך לעברית שסביבו
+    return re.sub(r"%?[A-Za-z0-9](?:[A-Za-z0-9.,%+\-=/*^]*[A-Za-z0-9%])?",
                   lambda m: m.group(0)[::-1], flipped)
 
 

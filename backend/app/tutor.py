@@ -210,6 +210,8 @@ def register(owner_chat_id) -> None:
     tutor_formulas.register()
     from app import tutor_sessions
     tutor_sessions.register()
+    from app import tutor_deck
+    tutor_deck.register()
 
 
 # ================================================================ עזרים
@@ -1589,8 +1591,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         if reply is None:
             reply = await tutor_rubric.quick(chat_id, t)
         if reply is None:
-            from app import tutor_sessions
+            from app import tutor_deck, tutor_sessions
             reply = await tutor_sessions.quick(chat_id, t)
+            if reply is None:
+                reply = await tutor_deck.quick(chat_id, t)
     if reply is not None:
         return reply
     if len(t) > 40:

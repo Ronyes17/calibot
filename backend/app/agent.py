@@ -411,6 +411,9 @@ READ_TOOLS |= _tutor_formulas.READ
 from app import tutor_sessions as _tutor_sessions  # noqa: E402
 TOOLS += _tutor_sessions.TOOLS
 READ_TOOLS |= _tutor_sessions.READ
+from app import tutor_deck as _tutor_deck  # noqa: E402
+TOOLS += _tutor_deck.TOOLS
+READ_TOOLS |= _tutor_deck.READ
 
 # מוזרק מבחוץ כדי שהמודול יישאר נבדק בלי גוגל
 _read_executors: dict = {}
