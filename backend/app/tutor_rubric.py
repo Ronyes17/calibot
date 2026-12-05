@@ -27,6 +27,12 @@ logger = logging.getLogger(__name__)
 OPEN_EXAMS = {"professional_b"}         # בחינות שכל השאלות בהן פתוחות
 PASS, PARTIAL = 85, 50
 MIN_ANSWER = 25                         # תשובה קצרה מזה היא כנראה לא תשובה
+# פנייה לניקול ולא תשובה לשאלה: בלי זה "תני לי רמז בבקשה על השאלה הזאת" נבדק
+# כתשובה ונרשם ככישלון
+NOT_ANSWER = re.compile(
+    r"^\s*(תני|תן|תביאי|תסבירי|תסביר|הסבירי|תראי|תציגי|תעזרי|אפשר|אני לא (יודע|מבין|בטוח)|"
+    r"לא (יודע|מבין|הבנתי|ברור)|מה זה|מה ה|למה|איך|רמז|פתרון|דלגי|תדלגי|נעבור|שאלה (אחרת|נוספת)|"
+    r"רגע|שנייה|עזבי|לא משנה|מספיק|סיימנו|תודה)")
 
 RUBRIC_PROMPT = (
     "בנה מחוון לבדיקת תשובה לשאלה פתוחה מבחינת רישוי בנושא {exam}. המחוון הוא "
@@ -177,7 +183,8 @@ async def try_answer(chat_id: int, text: str) -> Optional[str]:
     """
     from app import tutor_teach
     t = text.strip()
-    if len(t) < MIN_ANSWER or t.endswith("?") or tutor_teach.ESCAPE.match(t):
+    if len(t) < MIN_ANSWER or t.endswith("?") or tutor_teach.ESCAPE.match(t) \
+            or NOT_ANSWER.match(t):
         return None
     found = _open_session(chat_id)
     if not found:

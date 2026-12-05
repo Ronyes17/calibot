@@ -316,7 +316,39 @@ def rebuild() -> int:
     return len(planned)
 
 
-_orphans: list = []             # אירועי יומן של מפגשים שכבר לא קיימים; נמחקים בסנכרון
+class _Orphans:
+    """
+    אירועי יומן של מפגשים שכבר לא קיימים; נמחקים בסנכרון הבא. נשמרים בבסיס
+    הנתונים, כי אחרי הפעלה מחדש של השרת הם היו נשכחים והאירועים היו נשארים
+    ביומן לתמיד.
+    """
+    KEY = "plan_orphans"
+
+    def _load(self) -> list:
+        from app import tutor_rg
+        return [e for e in (tutor_rg.kv_get(self.KEY) or "").split(",") if e]
+
+    def _save(self, items: list) -> None:
+        from app import tutor_rg
+        tutor_rg.kv_set(self.KEY, ",".join(dict.fromkeys(items)) or None)
+
+    def append(self, event_id: str) -> None:
+        self._save(self._load() + [event_id])
+
+    def extend(self, event_ids) -> None:
+        self._save(self._load() + list(event_ids))
+
+    def remove(self, event_id: str) -> None:
+        self._save([e for e in self._load() if e != event_id])
+
+    def clear(self) -> None:
+        self._save([])
+
+    def __iter__(self):
+        return iter(self._load())
+
+
+_orphans = _Orphans()
 
 
 # ================================================================ יומן

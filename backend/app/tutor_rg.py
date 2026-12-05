@@ -54,6 +54,8 @@ COURSES = dict(
     ).split(",") if "=" in pair
 )
 MAX_BOOKLET_PAGES = 120
+MAX_UPLOAD_FILES = 150                  # עמודי חוברת, או קובץ שמע אחד
+MAX_UPLOAD_BYTES = int(os.getenv("STUDY_MAX_UPLOAD_MB", 300)) * 1024 * 1024
 USER_AGENT = "NikolStudyBot/1.0 (personal study assistant; approved by site owner)"
 
 SCHEMA = """
@@ -99,8 +101,15 @@ def course_slug(url: str) -> Optional[str]:
     if parsed.scheme != "https" or parsed.hostname not in (
             "regevgutman.co.il", "www.regevgutman.co.il"):
         return None
-    m = re.match(r"^/courses/([^/]+)/?", unquote(parsed.path))
+    m = re.match(r"^/courses/([\w\u0590-\u05FF\-]{1,120})(/|$)", unquote(parsed.path))
     return m.group(1) if m else None
+
+
+def site_url(url: str) -> bool:
+    """כתובת https באתר הקורסים (דף נושא או חוברת) — מה שהמחשב הביתי מעלה."""
+    parsed = urlparse(url.strip())
+    return parsed.scheme == "https" and parsed.hostname in (
+        "regevgutman.co.il", "www.regevgutman.co.il")
 
 
 def add_course(url: str, exam: Optional[dict]) -> str:

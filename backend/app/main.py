@@ -68,6 +68,8 @@ async def lifespan(app: FastAPI):
     if not PUBLIC_URL:
         logger.error("PUBLIC_URL לא הוגדר — הוובהוק לא נרשם")
     else:
+        from app.api import routes as api_routes
+        secret = api_routes.webhook_secret(TELEGRAM_API_TOKEN)
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 f"https://api.telegram.org/bot{TELEGRAM_API_TOKEN}/setWebhook",
@@ -75,9 +77,14 @@ async def lifespan(app: FastAPI):
                     "url": f"{PUBLIC_URL}/webhook",
                     # בלי זה טלגרם לא שולח לחיצות על כפתורים
                     "allowed_updates": '["message","callback_query"]',
+                    # טלגרם יצרף את הסוד לכל עדכון; בלי זה כל מי שמכיר את הכתובת
+                    # יכול לשלוח "הודעה" מזויפת בשם הבעלים
+                    "secret_token": secret,
                 },
             )
-            if not resp.json().get("ok"):
+            if resp.json().get("ok"):
+                api_routes.expect_webhook_secret(secret)
+            else:
                 logger.error("רישום וובהוק נכשל: %s", resp.text)
 
     # --- 5. מתזמן ---
