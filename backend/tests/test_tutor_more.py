@@ -321,6 +321,7 @@ def test_speech_chunks_and_voice_pipeline(monkeypatch):
     calls = {"gemini": 0, "edge": 0, "encoded": None}
 
     async def gemini(text, style=None, timeout=30.0):
+        assert style == "" and "הקריאי" not in text       # שום הנחיה לא נשלחת להקראה
         calls["gemini"] += 1
         return b"g" * 10 if calls["gemini"] < 3 else None          # נופל באמצע
 

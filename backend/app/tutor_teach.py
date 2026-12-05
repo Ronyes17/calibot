@@ -520,10 +520,10 @@ AUDIO_PROMPT = (
 AUDIO_CHUNK = 650
 PAUSE_SEC = 0.55
 EDGE_RATE = os.getenv("TTS_LESSON_RATE", "-7%")       # קצת יותר לאט מברירת המחדל
-LESSON_STYLE = os.getenv(
-    "TTS_GEMINI_LESSON_STYLE",
-    "הקריאי בעברית כמו מורה פרטית שמסבירה לתלמיד אחד, בחום ובנחת, בקצב רגוע "
-    "ועם הפסקות טבעיות:")
+# הנחיית סגנון בתוך הטקסט מוקראת בקול בדגמי ההקראה החדשים, אז כברירת מחדל
+# אין הנחיה: הטון בא מהתסריט עצמו, שנכתב כדיבור. אפשר להגדיר ב-.env למודל
+# שמכבד הנחיות כאלה.
+LESSON_STYLE = os.getenv("TTS_GEMINI_LESSON_STYLE", "")
 SAMPLE_RATE = 24000
 
 
