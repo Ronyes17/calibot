@@ -351,23 +351,28 @@ def _day_label(day: str) -> str:
     return f"יום {DAY_LABEL[d.weekday()]} {d:%d/%m}"
 
 
-def plan_text(notes: Optional[list] = None) -> str:
+def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
+    """exam = רק המפגשים של קורס אחד, ואז מוצגים יותר מהם."""
     from app import tutor_exam, tutor_teach
     rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state IN ('planned', 'active') "
                        "ORDER BY day, id")
-    lines = [f"🗓 מפגשי הלימוד — {settings_text()}"]
+    if exam:
+        rows = [r for r in rows if r["exam"] == exam["code"]]
+    shown = 15 if exam else 6
+    lines = [f"🗓 מפגשי הלימוד{' — ' + exam['name'] if exam else ''} — {settings_text()}"]
     if not rows:
         lines.append("אין מה לתכנן כרגע: או שאין עדיין חומר, או שעברת על הכול.")
         return "\n".join(lines)
     lines.append("")
-    for r in rows[:6]:
+    for r in rows[:shown]:
         mark = " ▶ פעיל" if r["state"] == "active" else (" 📅" if r["event_id"] else "")
         lines.append(f"{_day_label(r['day'])} · {r['title']} "
                      f"({len(json.loads(r['units']))} יחידות, כ-{r['minutes']} דק'){mark}")
-    if len(rows) > 6:
-        lines.append(f"ועוד {len(rows) - 6} מפגשים.")
+    if len(rows) > shown:
+        lines.append(f"ועוד {len(rows) - shown} מפגשים."
+                     + ("" if exam else " לרשימה של קורס אחד: 'תוכנית המפגשים בכלכלה'."))
     lines.append("")
-    for exam in tutor_teach._targets():
+    for exam in ([exam] if exam else tutor_teach._targets()):
         mine = [r for r in rows if r["exam"] == exam["code"]]
         if not mine:
             continue
@@ -667,8 +672,8 @@ async def tick(send_with_button) -> str:
 
 # ================================================================ פקודות וכלים
 
-async def show_plan(chat_id: int) -> str:
-    return plan_text(await refresh())
+async def show_plan(chat_id: int, exam: Optional[dict] = None) -> str:
+    return plan_text(await refresh(), exam)
 
 
 async def skip_next(chat_id: int) -> str:
@@ -690,15 +695,25 @@ async def skip_next(chat_id: int) -> str:
             + "".join("\n• " + n for n in notes))
 
 
+PLAN_RE = (r"תו?כנית (ה)?מפגשים|רשימת (ה)?(מפגשים|שיעורים)|מערכי (ה)?(שיעור|לימוד)|"
+           r"מערך (ה)?לימוד|לוח (ה)?(לימודים|מפגשים)|מפגשי (ה)?לימוד|מתי אני לומד|"
+           r"(ה)?מפגשים (שבנית|שתכננת|הקרובים|הבאים)|(ה)?שיעורים (שבנית|שתכננת)|"
+           r"^סנכרני (את )?(ה)?יומן")
+
+
+def is_plan_request(t: str) -> bool:
+    return bool(re.search(PLAN_RE, t))
+
+
 async def quick(chat_id: int, t: str) -> Optional[str]:
     if re.search(r"^(ימי|שעות|זמני) (ה)?לימוד", t):
         reply = set_schedule(t)
         if reply.startswith("עודכן"):
             reply += "\n\n" + plan_text(await refresh())
         return reply
-    if re.search(r"^(תוכנית (ה)?מפגשים|מערך (ה)?לימוד|מערכי (ה)?שיעור|לוח (ה)?לימודים|"
-                 r"מפגשי (ה)?לימוד|מתי אני לומד|סנכרני (את )?(ה)?יומן)", t):
-        return await show_plan(chat_id)
+    # בכל מקום במשפט ("תציגי לי את תוכנית המפגשים לקורס כלכלה"), ולפני כל פקודה אחרת
+    if re.search(PLAN_RE, t):
+        return await show_plan(chat_id, tutor.resolve_exam(t))
     if re.search(r"^(מתחילים|בוא[י]? נתחיל ללמוד|מפגש לימוד|להתחיל (את ה)?מפגש|"
                  r"ממשיכים( במפגש)?|המשך מפגש)$", t):
         return await start_session(chat_id)
@@ -708,7 +723,7 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
     return None
 
 
-async def study_sessions(action: str = "plan", schedule: str = "") -> str:
+async def study_sessions(action: str = "plan", schedule: str = "", exam: str = "") -> str:
     from app import tutor_teach
     if action == "start":
         return tutor_teach._quiet(await start_session(tutor._owner), "המפגש נפתח.")
@@ -717,7 +732,7 @@ async def study_sessions(action: str = "plan", schedule: str = "") -> str:
     if action == "set":
         reply = set_schedule(schedule)
         return reply + ("\n\n" + plan_text(await refresh()) if reply.startswith("עודכן") else "")
-    return await show_plan(tutor._owner)
+    return await show_plan(tutor._owner, tutor.resolve_exam(exam) if exam else None)
 
 
 READ_EXECUTORS = {"study_sessions": study_sessions}
@@ -725,11 +740,13 @@ READ = set(READ_EXECUTORS)
 
 TOOLS = [
     tutor._fn("study_sessions", (
-        "מפגשי הלימוד הקבועים (מערכי שיעור ביומן): plan = מה מתוכנן ומתי כל קורס "
-        "יסתיים; start = לפתוח את המפגש ('מתחילים'); skip = לדלג על המפגש הקרוב; "
+        "מפגשי הלימוד הקבועים (מערכי שיעור ביומן): plan = רשימת המפגשים/השיעורים "
+        "שתוכננו ומתי כל קורס יסתיים ('תציגי את תוכנית המפגשים', 'אילו שיעורים "
+        "בנית', גם לקורס אחד); start = לפתוח את המפגש ('מתחילים'); skip = לדלג על המפגש הקרוב; "
         "set = לשנות ימים ושעות (schedule: 'ראשון ורביעי 18:00-20:30 הפסקה 15')."), {
         "action": {"type": "string", "enum": ["plan", "start", "skip", "set"]},
-        "schedule": {"type": "string", "description": "רק ל-set: ימים, שעות והפסקה"}}),
+        "schedule": {"type": "string", "description": "רק ל-set: ימים, שעות והפסקה"},
+        "exam": tutor._EXAM}),
 ]
 
 

@@ -1580,9 +1580,12 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         return tutor_rg.remove_course(text)
     if re.search(r"^\s*(רשימת ה?קורסים|אילו קורסים|איזה קורסים|הקורסים שלי)", text):
         return tutor_rg.courses_text()
-    from app import tutor_teach
+    from app import tutor_sessions, tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
-    reply = await tutor_teach.quick(chat_id, t)
+    reply = (await tutor_sessions.quick(chat_id, t)
+             if tutor_sessions.is_plan_request(t) else None)
+    if reply is None:
+        reply = await tutor_teach.quick(chat_id, t)
     if reply is None:
         from app import tutor_chart, tutor_formulas
         reply = await tutor_formulas.quick(chat_id, t)
