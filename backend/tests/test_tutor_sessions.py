@@ -306,3 +306,17 @@ def test_a_unit_bigger_than_a_session_is_spread_over_several(fresh):
     assert not tutor._rows("SELECT * FROM tutor_plan_done")          # עוד נשארו תרגילים
     nxt = sessions()[0]
     assert json.loads(nxt["units"]) == [uid] and nxt["minutes"] == 17 * 5
+
+
+def test_plan_request_in_free_wording_and_per_course(fresh):
+    course(n_units=24)                                               # 8 מפגשים בכלכלה
+    course(n_units=3, exam="accounting")
+    for text in ("תציגי לי את תוכנית המפגשים לקורס כלכלה", "מה רשימת השיעורים שבנית בכלכלה?",
+                 "תראי לי את המפגשים שתכננת לכלכלה"):
+        out = run(tutor.quick(1, text))
+        assert out.startswith("🗓 מפגשי הלימוד — כלכלה"), text
+        assert out.count("· כלכלה —") == 8 and "חשבונאות" not in out
+    out = run(tutor.quick(1, "תוכנית המפגשים"))
+    assert "ועוד 3 מפגשים" in out and "חשבונאות: 1 מפגשים" in out
+    assert tutor_teach._state(1) is None                             # לא נפתח שיעור
+    assert not ts.is_plan_request("תלמדי אותי על עקומת התמורה")
