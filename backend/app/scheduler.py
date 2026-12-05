@@ -543,6 +543,18 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         result = await tutor_rg.tick(notify)
         logger.info("קליטת שיעורים: %s", result)
 
+    async def _study_law():
+        from app import tutor_law
+
+        async def notify(text):
+            await deps.send(deps.chat_id, text)
+        logger.info("חקיקה: %s", await tutor_law.tick(notify))
+
+    scheduler.add_job(
+        _study_law, CronTrigger(hour=4, minute=40),
+        id="study_law", coalesce=True, misfire_grace_time=3600,
+        max_instances=1, replace_existing=True,
+    )
     scheduler.add_job(
         _study_fetch, CronTrigger(minute="5,20,35,50"),
         id="study_fetch", coalesce=True, misfire_grace_time=300,

@@ -180,6 +180,9 @@ def init_tables() -> None:
     tutor_teach.init_tables()
     from app import tutor_formulas
     tutor_formulas.init_tables()
+    from app import tutor_law, tutor_rubric
+    tutor_law.init_tables()
+    tutor_rubric.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -736,8 +739,12 @@ async def _second_pass(exam: dict, stem: str, options: list[str]) -> Optional[in
     return idx if 0 <= idx < len(options) else None
 
 
-async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT) -> int:
+async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT,
+                             extra: str = "") -> int:
     """יוצר שאלות אמריקאיות מיחידה ושומר רק את אלה שעברו בדיקה."""
+    from app import tutor_rubric
+    if tutor_rubric.is_open_exam(exam["code"]):       # בחינה שכולה שאלות פתוחות
+        return await tutor_rubric.generate_open(exam, unit, max(2, n // 2))
     existing = _rows("SELECT stem FROM tutor_questions WHERE unit_id = ? AND kind = 'mcq'",
                      (unit["id"],))
     avoid = ""
@@ -745,7 +752,8 @@ async def generate_questions(exam: dict, unit: dict, n: int = QUESTIONS_PER_UNIT
         avoid = ("אל תחזור על שאלות שכבר קיימות:\n"
                  + "\n".join(f"- {q['stem'][:120]}" for q in existing[-30:]) + "\n")
     data = _parse_json(await _llm(
-        GENERATE_PROMPT.format(body=exam["body"], exam=exam["name"], n=n, avoid=avoid,
+        GENERATE_PROMPT.format(body=exam["body"], exam=exam["name"], n=n,
+                               avoid=extra + avoid,
                                k=option_count(exam))
         + unit["content"][:60_000], max_tokens=8000))
     saved = 0
@@ -1407,6 +1415,13 @@ async def study_check_answer(answer: str) -> str:
         options = json.loads(q["options"])
         return ("זו שאלה אמריקאית — רון צריך לבחור אות. התשובות: "
                 + " | ".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(options)))
+    from app import tutor_rubric
+    result = await tutor_rubric.grade(q, answer)
+    if result:
+        days = record_attempt(q["id"], result["grade"], sess["hints"], sess["pushed"])
+        _close_session(_owner, q["id"])
+        return (result["text"] + f"\n\n(נרשם. התרגיל יחזור {_when(days)}. העבר לרון את "
+                "המשוב כלשונו, וציין שהמחוון והבדיקה הם שלך ולא של הרשות.)")
     sol = await _solution(q)
     if not sol:
         return "לא הצלחתי להכין פתרון להשוואה כרגע."
@@ -1535,6 +1550,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
             _spawn(_url_ingest(chat_id, url, exam))
         return (f"קולטת {len(links)} בחינות עבר ברקע. הודעה תגיע על כל אחת."
                 if len(links) > 1 else "קולטת את בחינת העבר ברקע. הודעה תגיע כשזה מוכן.")
+    from app import tutor_law, tutor_rubric
+    reply = await tutor_law.quick(chat_id, text)
+    if reply is not None:
+        return reply
     # ניהול רשימת הקורסים לקליטה
     if re.search(r"^\s*(הוסיפי|תוסיפי|להוסיף|הוספת)\s+(את ה)?קורס", text):
         url = next(iter(re.findall(r"https?://\S+", text)), "")
@@ -1555,10 +1574,13 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         reply = await tutor_formulas.quick(chat_id, t)
         if reply is None:
             reply = await tutor_chart.quick(chat_id, t)
+        if reply is None:
+            reply = await tutor_rubric.quick(chat_id, t)
     if reply is not None:
         return reply
     if len(t) > 40:
-        return await tutor_teach.intercept(chat_id, text)
+        reply = await tutor_teach.intercept(chat_id, text)
+        return reply if reply is not None else await tutor_rubric.try_answer(chat_id, text)
     reply = await tutor_exam.quick(chat_id, t)
     if reply is not None:
         return reply
@@ -1575,7 +1597,8 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         result = await study_next(exam["name"] if exam else "")
         consume_question_sent(chat_id)
         return "" if result == SENT else result
-    return await tutor_teach.intercept(chat_id, text)
+    reply = await tutor_teach.intercept(chat_id, text)
+    return reply if reply is not None else await tutor_rubric.try_answer(chat_id, text)
 
 
 READ_EXECUTORS = {
