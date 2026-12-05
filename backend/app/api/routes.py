@@ -234,6 +234,64 @@ async def oauth_callback(request: Request):
     return await calendar_service.handle_oauth_callback(request)
 
 
+# ---------------------------------------------------------------- שיעור חי
+# כיתה בדפדפן. כל הנתיבים מוגנים בקישור האישי (t), אקראי ותקף לכמה שעות.
+
+@router.get("/lesson")
+async def lesson_page(t: str = ""):
+    from fastapi.responses import HTMLResponse
+    from app import tutor_live
+    html_out = tutor_live.page(t)
+    if html_out is None:
+        await _slow_down()
+        return HTMLResponse("<h3 dir='rtl'>הקישור לא קיים או שפג תוקפו. בקש מניקול 'שיעור חי'.</h3>",
+                            status_code=404)
+    return HTMLResponse(html_out, headers={
+        **_PRIVATE_HEADERS, "Permissions-Policy": "microphone=(self)"})
+
+
+@router.post("/lesson/turn")
+async def lesson_turn(payload: dict):
+    from fastapi.responses import JSONResponse
+    from app import tutor_live
+    if tutor_live.room(str(payload.get("t") or "")) is None:
+        return JSONResponse({"error": "expired"}, status_code=404)
+    return await tutor_live.turn(str(payload["t"]), str(payload.get("text") or ""))
+
+
+@router.post("/lesson/audio")
+async def lesson_audio(payload: dict):
+    from fastapi.responses import Response
+    from app import tutor_live
+    if tutor_live.room(str(payload.get("t") or "")) is None:
+        raise HTTPException(status_code=404, detail="expired")
+    mp3 = await tutor_live.speak(str(payload.get("text") or ""))
+    if not mp3:
+        raise HTTPException(status_code=503, detail="no audio")
+    return Response(mp3, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/lesson/stt")
+async def lesson_stt(t: str = Form(default=""), audio: UploadFile = File(...)):
+    from app import tutor_live
+    if tutor_live.room(t) is None:
+        raise HTTPException(status_code=404, detail="expired")
+    raw = await audio.read(tutor_live.MAX_AUDIO_BYTES + 1)
+    if len(raw) > tutor_live.MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="too large")
+    return {"text": await tutor_live.listen(raw)}
+
+
+@router.get("/lesson/visual/{vid}")
+async def lesson_visual(vid: str, t: str = ""):
+    from fastapi.responses import Response
+    from app import tutor_live
+    png = tutor_live._visuals.get(vid) if tutor_live.room(t) is not None else None
+    if png is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 from collections import deque
 _seen_updates: deque = deque(maxlen=500)
 

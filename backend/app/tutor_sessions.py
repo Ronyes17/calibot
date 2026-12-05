@@ -589,6 +589,9 @@ async def _send_step(chat_id: int, session: dict) -> None:
         buttons = [[{"text": "▶️ התחל", "callback_data": f"tp:g:{sid}:{i}"},
                     {"text": "✅ סיימתי, הלאה", "callback_data": f"tp:n:{sid}:{i}"}],
                    [{"text": "⏸ מספיק להיום", "callback_data": f"tp:e:{sid}"}]]
+        if st["kind"] == "teach":                     # אותו הסבר, כשיחה חיה בדפדפן
+            buttons.insert(1, [{"text": "🎥 שיעור חי (שיחה עם לוח)",
+                                "callback_data": f"tp:v:{sid}:{i}"}])
     db.add_message(chat_id, "assistant", "[מפגש לימוד] " + text)
     await tutor._tg("sendMessage", {"chat_id": chat_id, "text": text,
                                     "reply_markup": {"inline_keyboard": buttons}})
@@ -747,6 +750,15 @@ async def handle_callback(callback: dict) -> None:
         i = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else session["step"]
         if 0 <= i < len(plan):
             await _run_step(chat_id, session, plan[i])
+        return
+    if verb == "v":                                   # שלב הסבר כשיעור חי
+        from app import tutor_live
+        i = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else session["step"]
+        unit = (tutor._one("SELECT * FROM tutor_units WHERE id = ?", (plan[i].get("unit"),))
+                if 0 <= i < len(plan) else None)
+        reply = await tutor_live.open_room(chat_id, unit=unit) if unit else "אין יחידה לשלב הזה."
+        if reply:
+            await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
         return
     await tutor._tg("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id,
                                                "reply_markup": {"inline_keyboard": []}})
