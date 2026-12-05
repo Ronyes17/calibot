@@ -174,6 +174,8 @@ def init_tables() -> None:
             conn.execute(
                 f"INSERT OR IGNORE INTO tutor_exams ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' * len(cols))})", values)
+    from app import tutor_exam
+    tutor_exam.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -189,6 +191,8 @@ def register(owner_chat_id) -> None:
         agent.set_read_executor(name, fn)
     from app import tutor_rg
     tutor_rg.register()
+    from app import tutor_exam
+    tutor_exam.register()
 
 
 # ================================================================ עזרים
@@ -621,7 +625,14 @@ URL_DOMAINS = tuple(d.strip() for d in os.getenv(
     "STUDY_URL_DOMAINS", "isa.gov.il").split(",") if d.strip())
 
 
-async def _url_ingest(chat_id: int, url: str, exam: dict) -> None:
+def _official_url(url: str) -> bool:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and any(
+        host == d or host.endswith("." + d) for d in URL_DOMAINS)
+
+
+async def _url_ingest(chat_id: int, url: str, exam: Optional[dict]) -> None:
     import httpx
     from app.services.telegram import send_telegram_message
     try:
@@ -638,6 +649,12 @@ async def _url_ingest(chat_id: int, url: str, exam: dict) -> None:
         if images:
             text = await ocr_images(images)
         title = "בחינת עבר — " + unquote(urlparse(url).path.rsplit("/", 1)[-1])
+        exam = exam or await _classify_exam(title, text)
+        if exam is None:
+            await send_telegram_message(chat_id, (
+                "לא זיהיתי לאיזו בחינה השאלון שייך. שלח את הקישור שוב עם שם "
+                "הבחינה, למשל: 'כלכלה <קישור>'."))
+            return
         unit_id, is_new = save_unit(exam["code"], title, "past_exam", text, source=url)
         if not is_new:
             await send_telegram_message(chat_id, "הבחינה הזאת כבר קיימת אצלי.")
@@ -657,9 +674,7 @@ async def study_add_url(url: str, exam: str) -> str:
     e = resolve_exam(exam)
     if e is None:
         return f"לא מכירה בחינה בשם '{exam}'."
-    host = (urlparse(url).hostname or "").lower()
-    if urlparse(url).scheme != "https" or not any(
-            host == d or host.endswith("." + d) for d in URL_DOMAINS):
+    if not _official_url(url):
         return ("אני קולטת בחינות עבר רק מהמאגר הרשמי (" + ", ".join(URL_DOMAINS)
                 + "). קובץ ממקור אחר רון יכול לשלוח לי ישירות.")
     _spawn(_url_ingest(_owner, url, e))
@@ -815,6 +830,18 @@ async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "uploa
         return ("לא זיהיתי לאיזו בחינה החומר שייך. שלח שוב עם כיתוב כמו "
                 "'לימוד כלכלה' או 'חוברת חשבונאות'.")
 
+    if kind == "booklet" and re.search(r"בחינת עבר|מבחן עבר|שאלון", f"{hint} {name}"):
+        unit_id, is_new = save_unit(exam["code"], "בחינת עבר — " + title, "past_exam",
+                                    text, source)
+        if not is_new:
+            return "הבחינה הזאת כבר קיימת אצלי."
+        saved, skipped = await extract_past_exam(exam, unit_id, text)
+        msg = (f"📚 {exam['name']}: נקלטה בחינת עבר, {saved} שאלות עם תשובה מהמפתח. "
+               "'סימולציה' תשתמש בה.")
+        if skipped:
+            msg += f" {skipped} שאלות דולגו כי לא מצאתי להן תשובה במפתח."
+        return msg
+
     unit_id, is_new = save_unit(exam["code"], title, kind, text, source)
     if not is_new:
         return f"החומר הזה כבר קיים אצלי ({exam['name']}: {title})."
@@ -834,7 +861,8 @@ async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "uploa
 
 # ---- קליטה מטלגרם
 
-STUDY_WORDS = ("לימוד", "חוברת", "ללמוד", "לבחינה", "למבחן", "#study")
+STUDY_WORDS = ("לימוד", "חוברת", "ללמוד", "לבחינה", "למבחן", "בחינת עבר",
+               "מבחן עבר", "שאלון", "#study")
 
 
 def _study_file(message: dict) -> Optional[dict]:
@@ -1031,7 +1059,11 @@ async def _solution(q: dict) -> str:
 
 
 async def handle_callback(callback: dict) -> None:
-    """לחיצה על כפתור של שאלת תרגול (callback_data שמתחיל ב-tq:)."""
+    """לחיצה על כפתור של שאלת תרגול (tq:) או של סימולציה (ts:)."""
+    if str(callback.get("data", "")).startswith("ts:"):
+        from app import tutor_exam
+        await tutor_exam.handle_callback(callback)
+        return
     chat_id = callback["message"]["chat"]["id"]
     message_id = callback["message"]["message_id"]
     await _tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -1105,6 +1137,9 @@ async def try_text_answer(chat_id: int, text: str) -> bool:
     t = text.strip().rstrip(".").strip()
     if len(t) != 1:
         return False
+    from app import tutor_exam
+    if await tutor_exam.try_text_answer(chat_id, text):
+        return True
     sess = _session(chat_id)
     if not sess:
         return False
@@ -1204,6 +1239,10 @@ def brief_line() -> str:
         if e["target"] and day and 0 <= (day - _today()).days <= 120:
             parts.append(f"{e['name']} בעוד {(day - _today()).days} ימים"
                          + (" (הערכה)" if est else ""))
+    from app import tutor_exam
+    target = tutor_exam.today_target_line()
+    if target:
+        parts.append(target)
     return ("📚 לימודים: " + " · ".join(parts)) if parts else ""
 
 
@@ -1225,7 +1264,9 @@ async def practice_push(send_allowed, fetch_events, chat_id: int,
     לא בשבת/שעות שקט, היומן פנוי ב-20 הדקות הקרובות, עבר מספיק זמן
     מהשאלה היזומה הקודמת, ולא נשלחו כבר שתיים ברצף שלא נענו.
     """
-    if not PUSH_ENABLED:
+    from app import tutor_exam
+    await tutor_exam.sim_tick(chat_id)
+    if not PUSH_ENABLED or tutor_exam.active_sim(chat_id):
         return False
     now = now or _now()
     start, end = _hm(STUDY_START), _hm(STUDY_END)
@@ -1435,10 +1476,22 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     תפוסה (למשל בזמן קליטה של הרבה שיעורים). מחזיר טקסט לשליחה, "" כשכבר
     נשלחה הודעה (שאלה עם כפתורים), או None כשזו לא פקודת לימוד.
     """
-    from app import tutor_rg
+    from app import tutor_exam, tutor_rg
+    # קישורים לבחינות עבר במאגר הרשמי: נקלטים מיד, בלי המודל
+    links = [u.rstrip(").,") for u in re.findall(r"https://\S+", text)
+             if _official_url(u.rstrip(").,")) and ".pdf" in u.lower()]
+    if links:
+        exam = resolve_exam(re.sub(r"https://\S+", " ", text))
+        for url in links:
+            _spawn(_url_ingest(chat_id, url, exam))
+        return (f"קולטת {len(links)} בחינות עבר ברקע. הודעה תגיע על כל אחת."
+                if len(links) > 1 else "קולטת את בחינת העבר ברקע. הודעה תגיע כשזה מוכן.")
     t = re.sub(r"[?!.,״\"']", "", text).strip()
     if len(t) > 40:
         return None
+    reply = await tutor_exam.quick(chat_id, t)
+    if reply is not None:
+        return reply
     if "מצב" in t and ("קליט" in t or "הורד" in t or "הקלט" in t):
         return tutor_rg.status_text()
     if "מצב" in t and "לימוד" in t:
