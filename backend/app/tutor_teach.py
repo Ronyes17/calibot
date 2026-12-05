@@ -326,6 +326,14 @@ async def start_lesson(chat_id: int, topic: str = "", exam: Optional[dict] = Non
     return ""
 
 
+async def start_lesson_unit(chat_id: int, unit: dict) -> str:
+    """שיעור על יחידה מסוימת (שלב "הסבר" במפגש לימוד)."""
+    state = {"exam": unit["exam"], "topic": unit["title"],
+             "context": f"[{unit['title']}]\n{unit['content'][:12000]}", "history": "[]"}
+    await _lesson_turn(chat_id, state, None)
+    return ""
+
+
 async def resume_lesson(chat_id: int) -> str:
     state = _state(chat_id)
     if not state or state["mode"] != "lesson":

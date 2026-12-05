@@ -1,0 +1,308 @@
+"""מפגשי לימוד: תכנון, יומן, מערך מודרך, דחייה. בלי רשת."""
+import asyncio
+import json
+from datetime import date, datetime
+
+import pytest
+
+from app import db, executors, tutor, tutor_rg, tutor_sessions as ts, tutor_teach
+
+
+class FakeCalendar:
+    """מחקה את ה-API של גוגל: events().insert/patch/delete(...).execute()."""
+    def __init__(self):
+        self.events, self.n = {}, 0
+
+    def events_api(self):
+        return self
+
+    def insert(self, calendarId, body):
+        self.n += 1
+        eid = f"ev{self.n}"
+        self.events[eid] = body
+        return _Exec({"id": eid})
+
+    def patch(self, calendarId, eventId, body):
+        self.events[eventId] = body
+        return _Exec({"id": eventId})
+
+    def delete(self, calendarId, eventId):
+        self.events.pop(eventId, None)
+        return _Exec({})
+
+
+class _Exec:
+    def __init__(self, value):
+        self.value = value
+
+    def execute(self):
+        return self.value
+
+
+class _Service:
+    def __init__(self, cal):
+        self.cal = cal
+
+    def events(self):
+        return self.cal
+
+
+NOW = datetime(2026, 12, 5, 15, 0, tzinfo=tutor.TZ)          # שבת
+
+
+@pytest.fixture(autouse=True)
+def fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    db.init_db(); tutor.init_tables(); tutor_rg.init_tables()
+    monkeypatch.setattr(tutor, "_owner", 1)
+    clock = {"now": NOW}
+    monkeypatch.setattr(tutor, "_now", lambda: clock["now"])
+    monkeypatch.setattr(tutor, "_today", lambda: clock["now"].date())
+    ts._orphans.clear()
+    sent, cal, busy = [], FakeCalendar(), []
+
+    async def fake_tg(method, payload):
+        sent.append((method, payload))
+        return {"ok": True, "result": {"message_id": len(sent)}}
+
+    async def fake_events(start, end):
+        return [e for e in busy if e["start"] < end and e["end"] > start]
+
+    async def fake_llm(prompt, max_tokens=4000):
+        return "הסבר קצר. מה דעתך?"
+
+    monkeypatch.setattr(tutor, "_tg", fake_tg)
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    monkeypatch.setattr(ts, "_calendar", lambda: _Service(cal))
+    monkeypatch.setattr(executors, "fetch_events", fake_events)
+    from app import features
+
+    async def fake_long(chat_id, text):
+        sent.append(("long", {"text": text}))
+    monkeypatch.setattr(features, "send_long", fake_long)
+    return {"sent": sent, "cal": cal, "busy": busy, "clock": clock}
+
+
+def run(c):
+    return asyncio.run(c)
+
+
+def course(n_units=6, questions=20, exam="economics"):
+    """קורס קטן: כל יחידה ~3 דק' הסבר + 20 שאלות = 33 דקות; שלוש נכנסות למפגש."""
+    ids = []
+    for i in range(n_units):
+        uid, _ = tutor.save_unit(exam, f"יחידה {i + 1}", "transcript", f"תוכן {i} " * 60)
+        for j in range(questions):
+            tutor._exec(
+                "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+                "correct, explanation, verified, created_at) VALUES (?, ?, 'נ', 'mcq', "
+                "'generated', ?, ?, 0, 'ה', 'calc', 'x')",
+                (exam, uid, f"שאלה {i}-{j} ארוכה מספיק", json.dumps(["1", "2", "3", "4", "5"])))
+        ids.append(uid)
+    return ids
+
+
+def sessions(state="planned"):
+    return tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = ? ORDER BY day, id",
+                       (state,))
+
+
+def press(data, mid=1):
+    return tutor.handle_callback({"id": "c", "data": data,
+                                  "message": {"chat": {"id": 1}, "message_id": mid}})
+
+
+# ---------------------------------------------------------------- תכנון
+
+def test_default_schedule_and_change():
+    s = ts.settings()
+    assert s["days"] == [6, 2] and f"{s['start']:%H:%M}-{s['end']:%H:%M}" == "18:00-20:30"
+    assert s["break"] == 15 and s["net"] == 150 - 15 - ts.WARMUP_MIN - ts.WRAPUP_MIN
+    assert ts.settings_text() == "ימי ראשון ורביעי, 18:00–20:30, הפסקה של 15 דק' באמצע"
+    assert "עודכן: ימי שני וחמישי, 19:00–21:00, הפסקה של 10" in ts.set_schedule(
+        "ימי לימוד שני וחמישי 19:00-21:00 הפסקה 10")
+    assert "לפחות 45 דקות" in ts.set_schedule("ימי לימוד 20:00-20:15")
+    assert "כדי לשנות" in ts.set_schedule("ימי לימוד")
+
+
+def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
+    ids = course()
+    assert ts.rebuild() == 2
+    a, b = sessions()
+    assert (a["day"], b["day"]) == ("2026-12-06", "2026-12-09")      # ראשון, רביעי
+    assert json.loads(a["units"]) == ids[:3] and json.loads(b["units"]) == ids[3:]
+    assert a["minutes"] == 99 <= ts.settings()["net"]
+    text = ts.plan_text()
+    assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-99 דק')" in text
+    assert "כלכלה: 2 מפגשים, סיום משוער 09/12/26" in text and "✅" in text
+    # יחידה שכל השאלות שלה כבר תורגלו לא מתוכננת שוב
+    for q in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
+        tutor.record_attempt(q["id"], 5)
+    ts.rebuild()
+    assert json.loads(sessions()[0]["units"]) == ids[1:4]
+
+
+def test_warns_when_the_course_ends_after_the_exam(fresh):
+    course(n_units=9)
+    tutor._exec("UPDATE tutor_exams SET exam_date = '2026-12-08' WHERE code = 'economics'")
+    ts.rebuild()
+    assert "אחרי הבחינה" in ts.plan_text() and "צריך עוד יום לימוד" in ts.plan_text()
+
+
+# ---------------------------------------------------------------- יומן
+
+def test_calendar_gets_the_next_sessions_and_skips_busy_slots(fresh):
+    course(n_units=18)                                               # 6 מפגשים
+    notes = run(ts.refresh())
+    assert notes == [] and len(fresh["cal"].events) == ts.CALENDAR_AHEAD
+    first = fresh["cal"].events["ev1"]
+    assert first["summary"].startswith("📚 לימודים: כלכלה")
+    assert first["start"]["dateTime"] == "2026-12-06T18:00:00"
+    assert first["end"]["dateTime"] == "2026-12-06T20:30:00" and first["colorId"] == "3"
+    assert "הסבר: יחידה 1" in first["description"] and "הפסקה של 15 דקות" in first["description"]
+    run(ts.refresh())
+    assert fresh["cal"].n == 4                                       # בלי כפילויות
+    # אירוע אחר נכנס לחלון של ראשון: המפגש נדחה, והיומן מתעדכן
+    fresh["busy"].append({"id": "x", "summary": "ארוחת משפחה", "colorId": "",
+                          "start": datetime(2026, 12, 6, 19, 0, tzinfo=tutor.TZ),
+                          "end": datetime(2026, 12, 6, 21, 0, tzinfo=tutor.TZ)})
+    notes = run(ts.refresh())
+    assert "ארוחת משפחה" in notes[0] and "נדחה" in notes[0]
+    assert sessions()[0]["day"] == "2026-12-09"
+    days = sorted(e["start"]["dateTime"][:10] for e in fresh["cal"].events.values())
+    assert days == ["2026-12-09", "2026-12-13", "2026-12-16", "2026-12-20"]
+    # אירוע לימודים של רון עצמו באותו חלון לא חוסם
+    fresh["busy"].append({"id": "y", "summary": "לימודים", "colorId": "3",
+                          "start": datetime(2026, 12, 9, 18, 0, tzinfo=tutor.TZ),
+                          "end": datetime(2026, 12, 9, 20, 0, tzinfo=tutor.TZ)})
+    assert run(ts.refresh()) == [] and sessions()[0]["day"] == "2026-12-09"
+
+
+def test_without_calendar_the_plan_still_works(fresh, monkeypatch):
+    course()
+    monkeypatch.setattr(ts, "_calendar", lambda: None)
+    text = run(tutor.quick(1, "תוכנית המפגשים"))
+    assert "היומן לא מחובר" in text and "יום ראשון 06/12" in text
+
+
+# ---------------------------------------------------------------- מפגש מודרך
+
+def test_guided_session_runs_step_by_step(fresh):
+    ids = course()
+    run(ts.refresh())
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
+    assert run(tutor.quick(1, "מתחילים")) == ""
+    session = ts.active_session()
+    plan = ts.steps(session)
+    assert [st["kind"] for st in plan] == [
+        "review", "teach", "practice", "teach", "practice", "break", "teach", "practice",
+        "cards", "summary"]
+    sid = session["id"]
+    assert "שלב 1 מתוך 10 · 🔁 חימום" in fresh["sent"][-1][1]["text"]
+
+    run(press(f"tp:n:{sid}:0"))                                      # הלאה: הסבר ליחידה 1
+    assert "🎓 הסבר: יחידה 1" in fresh["sent"][-1][1]["text"]
+    run(press(f"tp:g:{sid}:1"))                                      # התחל: שיעור על היחידה
+    assert fresh["sent"][-1][1]["text"].startswith("🎓 הסבר קצר")
+    assert tutor_teach._state(1)["topic"] == "יחידה 1"
+
+    run(press(f"tp:n:{sid}:1"))
+    assert tutor_teach._state(1) is None                             # השיעור נסגר במעבר
+    run(press(f"tp:g:{sid}:2"))                                      # תרגול על יחידה 1
+    q = tutor._one("SELECT * FROM tutor_questions WHERE id = ?",
+                   (tutor._session(1)["question_id"],))
+    assert q["unit_id"] == ids[0]
+    # "שאלה נוספת" נשארת באותה יחידה
+    tutor.record_attempt(q["id"], 5)
+    assert tutor.pick_question("economics", exclude=q["id"])["unit_id"] == ids[0]
+
+    # לחיצה כפולה על הודעה ישנה לא מקפיצה שלב
+    run(press(f"tp:n:{sid}:1"))
+    assert ts.active_session()["step"] == 2
+    # השאלות של יחידה 1 נענו באמצע המפגש: השלבים לא זזים
+    for row in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
+        tutor.record_attempt(row["id"], 5)
+    assert len(ts.steps(ts.active_session())) == 10
+
+    for i in range(2, 9):
+        run(press(f"tp:n:{sid}:{i}"))
+    assert "🏁 סיכום המפגש" in fresh["sent"][-1][1]["text"]
+    run(press(f"tp:n:{sid}:9"))
+    done = fresh["sent"][-1][1]["text"]
+    assert "המפגש הושלם" in done and "3 יחידות" in done and "המפגש הבא: יום רביעי 09/12" in done
+    assert sessions("done")[0]["id"] == sid and ts.active_session() is None
+    assert {r["unit_id"] for r in tutor._rows("SELECT * FROM tutor_plan_done")} == set(ids[:3])
+    assert json.loads(sessions()[0]["units"]) == ids[3:]
+
+
+def test_stopping_early_returns_the_rest_to_the_queue(fresh):
+    ids = course()
+    run(ts.refresh())
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
+    run(tutor.quick(1, "מתחילים"))
+    sid = ts.active_session()["id"]
+    for i in range(3):                                               # חימום + יחידה 1
+        run(press(f"tp:n:{sid}:{i}"))
+    run(press(f"tp:e:{sid}"))
+    assert "עצרנו כאן" in fresh["sent"][-1][1]["text"]
+    assert [r["unit_id"] for r in tutor._rows("SELECT * FROM tutor_plan_done")] == [ids[0]]
+    # היום כבר היה מפגש: הבא ברביעי, עם מה שנשאר
+    nxt = sessions()[0]
+    assert nxt["day"] == "2026-12-09" and json.loads(nxt["units"])[0] == ids[1]
+    assert "כבר לא פעיל" in (run(press(f"tp:n:{sid}:3")) or fresh["sent"][-1][1]["text"])
+
+
+def test_missed_session_moves_forward_and_skip_command(fresh):
+    ids = course()
+    run(ts.refresh())
+    fresh["clock"]["now"] = datetime(2026, 12, 7, 9, 0, tzinfo=tutor.TZ)   # ראשון עבר
+    run(ts.refresh())
+    assert len(sessions("missed")) == 1
+    first = sessions()[0]
+    assert first["day"] == "2026-12-09" and json.loads(first["units"]) == ids[:3]
+    reply = run(tutor.quick(1, "דלגי על המפגש"))
+    assert "דילגתי על המפגש של יום רביעי 09/12" in reply and "יום ראשון 13/12" in reply
+    assert sessions()[0]["day"] == "2026-12-13"
+    assert all(e["start"]["dateTime"][:10] != "2026-12-09" for e in fresh["cal"].events.values())
+
+
+def test_reminder_before_the_session(fresh):
+    course()
+    run(ts.refresh())
+    got = []
+
+    async def send(text, keyboard):
+        got.append((text, keyboard))
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 17, 30, tzinfo=tutor.TZ)
+    assert run(ts.tick(send)) == "עוד לא הזמן"
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 17, 50, tzinfo=tutor.TZ)
+    assert run(ts.tick(send)) == "נשלחה התראה"
+    assert "מפגש לימוד ב-18:00" in got[0][0]
+    assert got[0][1]["inline_keyboard"][0][0]["callback_data"].startswith("tp:s:")
+    assert run(ts.tick(send)) == "אין התראה" and len(got) == 1
+    run(press(got[0][1]["inline_keyboard"][0][0]["callback_data"]))
+    assert ts.active_session() is not None
+
+
+def test_a_unit_bigger_than_a_session_is_spread_over_several(fresh):
+    uid, _ = tutor.save_unit("economics", "חוברת תרגילים 1", "booklet", "תרגילים " * 50)
+    for j in range(40):                                              # 40 × 5 דק' = 200 דק'
+        tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
+                    "created_at) VALUES ('economics', ?, 'נ', 'open', 'booklet', ?, 'x')",
+                    (uid, f"תרגיל פתוח מספר {j} מהחוברת"))
+    net = ts.settings()["net"]
+    run(ts.refresh())
+    only = sessions()[0]
+    assert only["minutes"] == net
+    step = [st for st in ts.steps(only) if st["kind"] == "practice"][0]
+    assert step["label"].startswith(f"תרגול: {net // 5} שאלות") and step["minutes"] == net
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
+    run(tutor.quick(1, "מתחילים"))
+    sid = ts.active_session()["id"]
+    for q in tutor._rows("SELECT id FROM tutor_questions LIMIT 23"):
+        tutor.record_attempt(q["id"], 5)
+    for i in range(len(ts.steps(ts.active_session()))):
+        run(press(f"tp:n:{sid}:{i}"))
+    assert not tutor._rows("SELECT * FROM tutor_plan_done")          # עוד נשארו תרגילים
+    nxt = sessions()[0]
+    assert json.loads(nxt["units"]) == [uid] and nxt["minutes"] == 17 * 5

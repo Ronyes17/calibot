@@ -543,6 +543,23 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         result = await tutor_rg.tick(notify)
         logger.info("קליטת שיעורים: %s", result)
 
+    async def _study_sessions():
+        from app import tutor_sessions
+        from app.services.telegram import TELEGRAM_API_BASE
+        import httpx
+
+        async def send_with_button(text, keyboard):
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(f"{TELEGRAM_API_BASE}/sendMessage", json={
+                    "chat_id": deps.chat_id, "text": text, "reply_markup": keyboard})
+        logger.info("מפגשי לימוד: %s", await tutor_sessions.tick(send_with_button))
+
+    scheduler.add_job(
+        _study_sessions, CronTrigger(minute="*/10"),
+        id="study_sessions", coalesce=True, misfire_grace_time=300,
+        max_instances=1, replace_existing=True,
+    )
+
     async def _study_law():
         from app import tutor_law
 
