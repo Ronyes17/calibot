@@ -22,9 +22,26 @@ def _search_sync(query: str) -> list[dict]:
         ]
 
 
+_recent: dict = {}                      # כתובת -> מתי חזרה מחיפוש
+
+
+def recent_urls() -> set:
+    """כתובות שחזרו מחיפוש בחצי השעה האחרונה: אותן מותר לפתוח ולסכם."""
+    import time
+    now = time.time()
+    for url in [u for u, t in _recent.items() if now - t > 1800]:
+        del _recent[url]
+    return set(_recent)
+
+
 async def search(query: str) -> list[dict]:
     try:
-        return await asyncio.to_thread(_search_sync, query)
+        import time
+        results = await asyncio.to_thread(_search_sync, query)
+        for r in results:
+            if r.get("url"):
+                _recent[r["url"]] = time.time()
+        return results
     except ImportError:
         logger.error("ddgs לא מותקן — אין חיפוש ברשת")
         return [{"title": "שגיאה", "snippet": "חיפוש ברשת לא מותקן בשרת.", "url": ""}]

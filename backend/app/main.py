@@ -27,6 +27,10 @@ from app.config import API_HOST, API_PORT, TELEGRAM_API_TOKEN
 from app.services.telegram import send_telegram_message
 
 logging.basicConfig(level=logging.INFO)
+# httpx רושם ב-INFO כל כתובת שהוא פונה אליה, והכתובות של טלגרם מכילות את
+# הטוקן של הבוט. בלי זה הטוקן נכתב ליומני השרת בכל הודעה.
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 # הדומיין הציבורי של ה-droplet. מחליף את ה-ngrok המקודד קשיח.

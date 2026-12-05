@@ -95,6 +95,12 @@ class GoogleCalendarService:
 
             with open(self.token_path, 'wb') as token:
                 pickle.dump(self.credentials, token)
+            # ה-state חד-פעמי: אחרי שימוש אי אפשר לחזור עם אותו קישור
+            for used in ('oauth_state.txt', 'client_config.pickle'):
+                try:
+                    os.remove(used)
+                except OSError:
+                    pass
 
             self.service = build('calendar', 'v3', credentials=self.credentials)
             html_content = """
