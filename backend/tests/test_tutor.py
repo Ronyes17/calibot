@@ -63,17 +63,40 @@ def test_calc_matches():
     assert tutor.calc_matches("1250*2", "2,500") is True
 
 
-# ---------------------------------------------------------------- SM-2
+# ---------------------------------------------------------------- FSRS
 
-def test_sm2_grows_and_resets():
-    ease, interval, reps = tutor.sm2(2.5, 0, 0, 5)
-    assert (interval, reps) == (1, 1)
-    ease, interval, reps = tutor.sm2(ease, interval, reps, 5)
-    assert interval == 3
-    ease, interval, reps = tutor.sm2(ease, interval, reps, 5)
-    assert interval >= 7
-    ease2, interval, reps = tutor.sm2(ease, interval, reps, 0)
-    assert (interval, reps) == (1, 0) and ease2 < ease
+def test_fsrs_grows_with_spacing_and_resets_on_lapse():
+    from datetime import date, timedelta
+    from app import tutor_fsrs as f
+    assert f.interval(10) == 10                       # ב-90% המרווח שווה ליציבות
+    assert abs(f.retrievability(10, 10) - 0.9) < 1e-9
+    day, row, intervals = date(2026, 12, 1), {}, []
+    for _ in range(4):
+        row = {**row, **f.schedule(row, 5, day)}
+        intervals.append(row["interval_days"])
+        day += timedelta(days=row["interval_days"])
+    assert intervals[0] == 4 and intervals == sorted(set(intervals))   # 4, ואז גדל
+    # הצלחה אחרי המתנה מלאה מחזקת יותר מהצלחה באותו יום
+    early = f.review(10, 5, 0, 5)[0]
+    on_time = f.review(10, 5, 10, 5)[0]
+    late = f.review(10, 5, 30, 5)[0]
+    assert early == 10 and on_time > 20 and late > on_time
+    assert f.review(10, 5, 10, 3)[0] < on_time       # "בקושי" מחזק פחות
+    lapsed = f.schedule(row, 0, day)
+    assert lapsed["interval_days"] == 1 and lapsed["reps"] == 0
+    assert lapsed["stability"] < row["stability"] and lapsed["difficulty"] > row["difficulty"]
+    assert f.schedule({}, 0, day)["interval_days"] == 1
+
+
+def test_fsrs_takes_over_sm2_state():
+    from app import tutor_fsrs as f
+    qid = add_mcq()
+    tutor._exec("INSERT INTO tutor_reviews (question_id, ease, interval_days, reps, due) "
+                "VALUES (?, 2.5, 6, 3, ?)", (qid, tutor._today().isoformat()))
+    days = tutor.record_attempt(qid, 5)
+    row = tutor._one("SELECT * FROM tutor_reviews WHERE question_id = ?", (qid,))
+    assert days > 6 and row["stability"] > 6 and row["last_review"] == tutor._today().isoformat()
+    assert f.from_sm2(1.3, 0) == (1.0, 9.0)
 
 
 def test_review_never_scheduled_past_the_exam():

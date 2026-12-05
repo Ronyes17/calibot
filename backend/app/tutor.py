@@ -4,7 +4,7 @@
 הזרימה:
   חומר (PDF חוברת / הקלטת שיעור / טקסט)  ->  טקסט (OCR ב-Gemini או תמלול)
   ->  נשמר לפי בחינה ויחידה  ->  שאלות (תרגילי החוברת + שאלות אמריקאיות
-  שנוצרות ונבדקות)  ->  תרגול בטלגרם עם כפתורים  ->  חזרה מרווחת (SM-2).
+  שנוצרות ונבדקות)  ->  תרגול בטלגרם עם כפתורים  ->  חזרה מרווחת (FSRS).
 
 עקרונות:
 - המודול לא קשור למקור מסוים. כל בחינה בקטלוג מקבלת חומר מכל מקור:
@@ -174,6 +174,7 @@ def init_tables() -> None:
             conn.execute(
                 f"INSERT OR IGNORE INTO tutor_exams ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' * len(cols))})", values)
+    add_columns("tutor_reviews", FSRS_COLUMNS)
     from app import tutor_exam, tutor_teach
     tutor_exam.init_tables()
     tutor_teach.init_tables()
@@ -196,6 +197,8 @@ def register(owner_chat_id) -> None:
     tutor_exam.register()
     from app import tutor_teach
     tutor_teach.register()
+    from app import tutor_chart
+    tutor_chart.register()
 
 
 # ================================================================ עזרים
@@ -243,6 +246,18 @@ def _parse_json(raw: Optional[str]):
 async def _tg(method: str, payload: dict) -> Optional[dict]:
     from app import confirm
     return await confirm._tg(method, payload)
+
+
+FSRS_COLUMNS = {"stability": "REAL", "difficulty": "REAL", "last_review": "TEXT"}
+
+
+def add_columns(table: str, columns: dict) -> None:
+    """מוסיף עמודות לטבלה קיימת (בסיס נתונים שנוצר בגרסה קודמת)."""
+    with db.get_conn() as conn:
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def last_assistant(chat_id: int) -> str:
@@ -349,29 +364,16 @@ def calc_matches(calc: str, option: str) -> Optional[bool]:
 
 # ================================================================ חזרה מרווחת
 
-def sm2(ease: float, interval: int, reps: int, grade: int) -> tuple[float, int, int]:
-    """SM-2. grade: 0 טעות, 3 נכון בקושי/חלקי, 5 נכון. מחזיר (ease, interval, reps)."""
-    if grade < 3:
-        return max(1.3, ease - 0.2), 1, 0
-    ease = max(1.3, ease + 0.1 - (5 - grade) * (0.08 + (5 - grade) * 0.02))
-    reps += 1
-    if reps == 1:
-        interval = 1
-    elif reps == 2:
-        interval = 3
-    else:
-        interval = max(1, round(interval * ease))
-    return ease, interval, reps
-
-
 def record_attempt(question_id: int, grade: int, hints: int = 0,
                    pushed: int = 0) -> int:
     """רושם ניסיון ומעדכן את מועד החזרה. מחזיר בעוד כמה ימים השאלה תחזור."""
     if hints and grade == 5:
         grade = 3                       # נכון אחרי רמז = לא נקי
+    from app import tutor_fsrs
     rev = _one("SELECT * FROM tutor_reviews WHERE question_id = ?", (question_id,)) \
         or {"ease": 2.5, "interval_days": 0, "reps": 0, "lapses": 0}
-    ease, interval, reps = sm2(rev["ease"], rev["interval_days"], rev["reps"], grade)
+    new = tutor_fsrs.schedule(rev, grade, _today())
+    interval = new["interval_days"]
     exam = _one("SELECT e.* FROM tutor_exams e JOIN tutor_questions q "
                 "ON q.exam = e.code WHERE q.id = ?", (question_id,))
     if exam:
@@ -385,11 +387,14 @@ def record_attempt(question_id: int, grade: int, hints: int = 0,
     lapses = rev["lapses"] + (1 if grade < 3 else 0)
     with db.get_conn() as conn:
         conn.execute(
-            "INSERT INTO tutor_reviews (question_id, ease, interval_days, reps, lapses, due) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(question_id) DO UPDATE SET "
-            "ease = excluded.ease, interval_days = excluded.interval_days, "
-            "reps = excluded.reps, lapses = excluded.lapses, due = excluded.due",
-            (question_id, ease, interval, reps, lapses, due))
+            "INSERT INTO tutor_reviews (question_id, ease, interval_days, reps, lapses, due, "
+            "stability, difficulty, last_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(question_id) DO UPDATE SET interval_days = excluded.interval_days, "
+            "reps = excluded.reps, lapses = excluded.lapses, due = excluded.due, "
+            "stability = excluded.stability, difficulty = excluded.difficulty, "
+            "last_review = excluded.last_review",
+            (question_id, rev["ease"], interval, new["reps"], lapses, due,
+             new["stability"], new["difficulty"], new["last_review"]))
         conn.execute(
             "INSERT INTO tutor_attempts (question_id, grade, hints, pushed, at) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -1529,6 +1534,9 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     from app import tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
     reply = await tutor_teach.quick(chat_id, t)
+    if reply is None:
+        from app import tutor_chart
+        reply = await tutor_chart.quick(chat_id, t)
     if reply is not None:
         return reply
     if len(t) > 40:

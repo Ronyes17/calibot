@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS tutor_card_units (unit_id INTEGER PRIMARY KEY);
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
+    tutor.add_columns("tutor_cards", tutor.FSRS_COLUMNS)
 
 
 # ================================================================ הקשר מהחומר
@@ -566,13 +567,14 @@ async def handle_card_callback(callback: dict) -> None:
                 {"text": "❌ לא", "callback_data": f"tc:g:{cid}:0"}]]}})
     elif verb == "g":
         grade = int(parts[3])
-        ease, interval, reps = tutor.sm2(card["ease"], card["interval_days"],
-                                         card["reps"], grade)
+        from app import tutor_fsrs
+        new = tutor_fsrs.schedule(card, grade, tutor._today())
         tutor._exec(
-            "UPDATE tutor_cards SET ease = ?, interval_days = ?, reps = ?, due = ? "
-            "WHERE id = ?",
-            (ease, interval, reps,
-             (tutor._today() + timedelta(days=interval)).isoformat(), card["id"]))
+            "UPDATE tutor_cards SET interval_days = ?, reps = ?, due = ?, stability = ?, "
+            "difficulty = ?, last_review = ? WHERE id = ?",
+            (new["interval_days"], new["reps"],
+             (tutor._today() + timedelta(days=new["interval_days"])).isoformat(),
+             new["stability"], new["difficulty"], new["last_review"], card["id"]))
         await tutor._tg("editMessageReplyMarkup", {
             "chat_id": chat_id, "message_id": message_id,
             "reply_markup": {"inline_keyboard": []}})
