@@ -183,6 +183,8 @@ def init_tables() -> None:
     from app import tutor_law, tutor_rubric
     tutor_law.init_tables()
     tutor_rubric.init_tables()
+    from app import tutor_sessions
+    tutor_sessions.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -206,6 +208,8 @@ def register(owner_chat_id) -> None:
     tutor_chart.register()
     from app import tutor_formulas
     tutor_formulas.register()
+    from app import tutor_sessions
+    tutor_sessions.register()
 
 
 # ================================================================ עזרים
@@ -414,6 +418,10 @@ def pick_question(exam_code: str = "", exclude: Optional[int] = None) -> Optiona
     סדר עדיפות: (1) חזרות שהגיע זמנן, (2) שאלה חדשה. בלי בחינה מפורשת —
     מתוך בחינות היעד, והקרובה ביותר קודם.
     """
+    from app import tutor_sessions
+    in_session = tutor_sessions.pick_for_session(exam_code, exclude)
+    if in_session:
+        return in_session
     if exam_code:
         codes = [exam_code]
     else:
@@ -1105,6 +1113,10 @@ async def handle_callback(callback: dict) -> None:
         from app import tutor_exam
         await tutor_exam.handle_callback(callback)
         return
+    if str(callback.get("data", "")).startswith("tp:"):
+        from app import tutor_sessions
+        await tutor_sessions.handle_callback(callback)
+        return
     if str(callback.get("data", "")).startswith("tc:"):
         from app import tutor_teach
         await tutor_teach.handle_card_callback(callback)
@@ -1576,6 +1588,9 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
             reply = await tutor_chart.quick(chat_id, t)
         if reply is None:
             reply = await tutor_rubric.quick(chat_id, t)
+        if reply is None:
+            from app import tutor_sessions
+            reply = await tutor_sessions.quick(chat_id, t)
     if reply is not None:
         return reply
     if len(t) > 40:
