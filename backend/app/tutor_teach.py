@@ -176,7 +176,7 @@ LESSON_PROMPT = (
     "בו. אחרי חמישה-שישה צעדים, או כשהנושא כוסה, סכמי בשלוש נקודות קצרות וכתבי "
     "בשורה האחרונה בדיוק: [סוף]\n"
     "כשטבלה מבהירה את הצעד (מאזן, דוח, פקודת יומן, לוח סילוקין, השוואה) — ורק "
-    "אז — הוסיפי אחרי הטקסט שורה אחת שמתחילה ב-[טבלה] ואחריה JSON: "
+    "אז — הוסיפי בשורה נפרדת בסוף התשובה, אחרי השאלה, [טבלה] ואחריה JSON: "
     '{{"title": "...", "columns": ["..."], "rows": [["...", "..."]]}}. מספרים '
     "כמחרוזות, והסכומים חייבים להסתכם נכון.\n\n"
     "חומר הקורס:\n{context}\n\nהשיחה עד כה:\n{dialogue}\n\nהתור שלך:"
@@ -190,13 +190,56 @@ def _dialogue(history: list) -> str:
                      for h in history[-10:])
 
 
+def _json_span(text: str, start: int) -> Optional[tuple[int, int]]:
+    """הגבולות של אובייקט ה-JSON שמתחיל ב-{ הראשון אחרי start (סוגריים מאוזנים)."""
+    i = text.find("{", start)
+    if i < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for j in range(i, len(text)):
+        ch = text[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i, j + 1
+    return None
+
+
 def _split_table(reply: str) -> tuple[str, Optional[dict]]:
-    """מפריד את שורת ה-[טבלה] (אם יש) מהטקסט. טבלה לא תקינה פשוט נזרקת."""
+    """
+    מוציא מהתשובה את הטבלה שהמודל צירף, בכל מקום שבו היא מופיעה: אחרי
+    [טבלה], או כאובייקט JSON עם columns ו-rows באמצע הטקסט. הטקסט שלפני
+    ואחרי נשאר. JSON שאינו טבלה תקינה נמחק ולא מוצג לרון.
+    """
     from app import tutor_chart
-    m = re.search(r"\[טבלה\]\s*(\{.*\})\s*$", reply, re.S)
-    if not m:
-        return reply.replace("[טבלה]", "").strip(), None
-    return reply[:m.start()].strip(), tutor_chart.clean_table(tutor._parse_json(m.group(1)))
+    tag = reply.find("[טבלה]")
+    probe = tag if tag >= 0 else None
+    if probe is None:
+        m = re.search(r'\{\s*"(title|columns|rows)"', reply)
+        probe = m.start() if m else None
+    if probe is None:
+        return reply.strip(), None
+    span = _json_span(reply, probe)
+    if span is None or (tag >= 0 and reply[tag + 6:span[0]].strip()):
+        # תג בלי JSON צמוד, או JSON קטוע: מורידים את התג ואת השארית השבורה
+        cut = reply[:probe] if span is None and "{" in reply[probe:] else reply
+        return cut.replace("[טבלה]", "").strip(), None
+    table = tutor_chart.clean_table(tutor._parse_json(reply[span[0]:span[1]]))
+    before = reply[:tag if tag >= 0 else span[0]].rstrip()
+    after = reply[span[1]:].strip()
+    text = (before + ("\n\n" + after if after else "")).replace("[טבלה]", "").strip()
+    return text, table
 
 
 async def _send_table(chat_id: int, table: Optional[dict]) -> None:
