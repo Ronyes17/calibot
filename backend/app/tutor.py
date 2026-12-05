@@ -1582,8 +1582,11 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         return tutor_rg.courses_text()
     from app import tutor_sessions, tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
+    # בקשות על המפגשים עצמם (לראות את התוכנית, לשנות ימים ושעות) קודמות לכל
+    # השאר — כולל שיעור שפתוח כרגע, שאחרת היה בולע אותן כתשובה.
     reply = (await tutor_sessions.quick(chat_id, t)
-             if tutor_sessions.is_plan_request(t) else None)
+             if tutor_sessions.is_plan_request(t) or tutor_sessions.is_schedule_request(t)
+             else None)
     if reply is None:
         reply = await tutor_teach.quick(chat_id, t)
     if reply is None:

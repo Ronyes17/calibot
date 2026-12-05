@@ -78,26 +78,121 @@ def settings_text() -> str:
     return f"ימי {days}, {s['start']:%H:%M}–{s['end']:%H:%M}{pause}"
 
 
+NUMBER_WORDS = {"אחת": 1, "אחד": 1, "פעם": 1, "שתיים": 2, "שתי": 2, "שני": 2, "פעמיים": 2,
+                "שלוש": 3, "שלושה": 3, "ארבע": 4, "ארבעה": 4, "חמש": 5, "חמישה": 5,
+                "שש": 6, "שישה": 6, "שבע": 7}
+
+
+def _duration_minutes(text: str) -> Optional[int]:
+    """אורך מפגש מתוך ניסוח חופשי: 'שעה וחצי', 'שעתיים', '3 שעות', '90 דקות'."""
+    text = re.sub(r"הפסקה\s*(?:של\s*)?\d+\s*(דקות|דק)?", " ", text)   # ההפסקה אינה אורך המפגש
+    m = re.search(r"(\d{2,3})\s*דק", text)
+    if m:
+        return int(m.group(1))
+    half = 30 if re.search(r"(שעה|שעתיים|שעות)\s+וחצי", text) else 0
+    quarter = 15 if re.search(r"(שעה|שעתיים|שעות)\s+ורבע", text) else 0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*שעות", text)
+    if m:
+        return round(float(m.group(1)) * 60) + half + quarter
+    m = re.search(r"(שלוש|ארבע|חמש)\s+שעות", text)
+    if m:
+        return NUMBER_WORDS[m.group(1)] * 60 + half + quarter
+    if "שעתיים" in text:
+        return 120 + half + quarter
+    if re.search(r"(^|\s)(של |ל|ב)?שעה(\s+(?!\d)|$)", text):
+        return 60 + half + quarter
+    return None
+
+
+def _weekly(text: str) -> Optional[int]:
+    """'שלוש פעמים בשבוע', 'פעמיים בשבוע', 'פעם בשבוע', '3 מפגשים בשבוע'."""
+    m = re.search(r"(\d|[א-ת]+)\s+(?:פעמים|מפגשים|שיעורים|ימים)\s+בשבוע", text)
+    if m:
+        word = m.group(1)
+        if word.isdigit():
+            return int(word)
+        return NUMBER_WORDS.get(word) or NUMBER_WORDS.get(word.lstrip("ל"))   # "לשלוש"
+    m = re.search(r"(פעמיים|פעם)\s+בשבוע", text)
+    return NUMBER_WORDS[m.group(1)] if m else None
+
+
 def set_schedule(text: str) -> str:
+    """
+    שינוי ימים, שעות, אורך מפגש והפסקה מתוך ניסוח חופשי. מה שלא הוזכר נשאר
+    כמו שהוא. תדירות בלי ימים מפורשים לא מנוחשת: שואלים באילו ימים.
+    """
     from app import tutor_rg
-    days = [DAY_NAMES[n] for n in DAY_NAMES if re.search(rf"(^|[\s,ו]){n}($|[\s,])", text)]
+    current = settings()
+    days = [DAY_NAMES[n] for n in DAY_NAMES
+            if re.search(rf"(^|[\s,ובל]){n}($|[\s,])", text)]
+    days = list(dict.fromkeys(days))
     m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(?:-|–|עד)\s*(\d{1,2})(?::(\d{2}))?", text)
+    start_only = None if m else (
+        re.search(r"(?:מהשעה|בשעה|משעה|לשעה)\s*(\d{1,2})(?::(\d{2}))?", text)
+        or re.search(r"(?:^|\s)(?:מ|ב|ל)-?(\d{1,2}):(\d{2})", text))
     pause = re.search(r"הפסקה\s*(?:של\s*)?(\d{1,3})", text)
-    if not days and not m and not pause:
-        return ("כדי לשנות: 'ימי לימוד ראשון ורביעי 18:00-20:30 הפסקה 15'. "
+    no_pause = bool(re.search(r"(בלי|ללא) הפסקה", text))
+    duration = None if m else _duration_minutes(text)
+    weekly = _weekly(text)
+    if not (days or m or start_only or pause or no_pause or duration or weekly):
+        return ("מה לשנות? אפשר ימים, שעות, אורך מפגש והפסקה. למשל:\n"
+                "'ימי לימוד ראשון, שלישי וחמישי 18:00-20:00 הפסקה 10'\n"
+                "'מפגש של שעה וחצי'\n"
                 f"כרגע: {settings_text()}.")
+    start, end = current["start"], current["end"]
     if m:
         start = time(int(m.group(1)) % 24, int(m.group(2) or 0))
         end = time(int(m.group(3)) % 24, int(m.group(4) or 0))
-        if (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute) < 45:
-            return "מפגש צריך להיות לפחות 45 דקות, ושעת הסיום אחרי שעת ההתחלה."
-        tutor_rg.kv_set("plan_start", f"{start:%H:%M}")
-        tutor_rg.kv_set("plan_end", f"{end:%H:%M}")
+    else:
+        length = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+        if start_only:
+            start = time(int(start_only.group(1)) % 24, int(start_only.group(2) or 0))
+        if duration:
+            length = duration
+        total = start.hour * 60 + start.minute + length
+        if total >= 24 * 60:
+            return "המפגש הזה נגמר אחרי חצות. בחר שעת התחלה מוקדמת יותר או מפגש קצר יותר."
+        end = time(total // 60, total % 60)
+    if (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute) < 45:
+        return "מפגש צריך להיות לפחות 45 דקות, ושעת הסיום אחרי שעת ההתחלה."
+    ask = ""
+    if weekly and not days:
+        if weekly == len(current["days"]):
+            pass
+        else:
+            ask = (f"\nלגבי {weekly} מפגשים בשבוע: באילו ימים? כתוב למשל 'ימי לימוד ראשון, "
+                   "שלישי וחמישי'. עד אז הימים נשארים כמו שהם.")
+    elif weekly and days and weekly != len(days):
+        ask = f"\n(ביקשת {weekly} מפגשים בשבוע וציינת {len(days)} ימים; קבעתי לפי הימים.)"
+    tutor_rg.kv_set("plan_start", f"{start:%H:%M}")
+    tutor_rg.kv_set("plan_end", f"{end:%H:%M}")
     if days:
-        tutor_rg.kv_set("plan_days", ",".join(str(d) for d in dict.fromkeys(days)))
-    if pause:
+        tutor_rg.kv_set("plan_days", ",".join(str(d) for d in days))
+    if no_pause:
+        tutor_rg.kv_set("plan_break", "0")
+    elif pause:
         tutor_rg.kv_set("plan_break", str(min(int(pause.group(1)), 60)))
-    return "עודכן: " + settings_text() + "."
+    changed = (days or m or start_only or pause or no_pause or duration)
+    return ("עודכן: " if changed else "לא שיניתי עדיין: ") + settings_text() + "." + ask
+
+
+SCHEDULE_RE = (r"(לשנות|תשני|שני את|לעדכן|תעדכני|עדכני|להאריך|לקצר|תאריכי|תקצרי|להוסיף|"
+               r"תוסיפי|הוסיפי|להוריד|תורידי|אורך|תדירות|בשבוע|במקום|רוצה ללמוד)")
+# רק המפגשים הקבועים: "שיעור נהיגה ביום שלישי" הוא אירוע ביומן, לא שינוי של התוכנית
+SCHEDULE_TOPIC = r"(מפגש|לימוד|ללמוד|אורך (ה)?שיעור|(ה)?שיעורים|תדירות)"
+ONE_TIME = r"(^|\s)(מחר|מחרתיים|היום|הערב|השבוע|בשבוע הבא)(\s|$)|\d{1,2}[./]\d{1,2}"
+
+
+def is_schedule_request(t: str) -> bool:
+    """בקשה לשנות את זמני המפגשים, בניסוח חופשי — לא שאלה על חומר הלימוד."""
+    if re.search(r"^(ימי|שעות|זמני) (ה)?לימוד", t):
+        return True
+    if not (re.search(SCHEDULE_RE, t) and re.search(SCHEDULE_TOPIC, t)):
+        return False
+    if re.search(ONE_TIME, t):
+        return False                                  # אירוע חד-פעמי: עניין של היומן
+    return bool(re.search(r"אורך|תדירות|בשבוע|שעה|שעתיים|שעות|דקות|\d{1,2}:\d{2}|הפסקה", t)
+                or any(re.search(rf"(^|[\s,ובל]){n}($|[\s,])", t) for n in DAY_NAMES))
 
 
 def _blocked() -> set:
@@ -706,7 +801,7 @@ def is_plan_request(t: str) -> bool:
 
 
 async def quick(chat_id: int, t: str) -> Optional[str]:
-    if re.search(r"^(ימי|שעות|זמני) (ה)?לימוד", t):
+    if is_schedule_request(t):
         reply = set_schedule(t)
         if reply.startswith("עודכן"):
             reply += "\n\n" + plan_text(await refresh())

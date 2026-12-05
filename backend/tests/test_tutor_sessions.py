@@ -122,7 +122,7 @@ def test_default_schedule_and_change():
     assert "עודכן: ימי שני וחמישי, 19:00–21:00, הפסקה של 10" in ts.set_schedule(
         "ימי לימוד שני וחמישי 19:00-21:00 הפסקה 10")
     assert "לפחות 45 דקות" in ts.set_schedule("ימי לימוד 20:00-20:15")
-    assert "כדי לשנות" in ts.set_schedule("ימי לימוד")
+    assert "מה לשנות" in ts.set_schedule("ימי לימוד")
 
 
 def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
@@ -320,3 +320,36 @@ def test_plan_request_in_free_wording_and_per_course(fresh):
     assert "ועוד 3 מפגשים" in out and "חשבונאות: 1 מפגשים" in out
     assert tutor_teach._state(1) is None                             # לא נפתח שיעור
     assert not ts.is_plan_request("תלמדי אותי על עקומת התמורה")
+
+
+def test_schedule_change_in_free_wording(fresh):
+    cases = {
+        "אני רוצה לשנות את אורך השיעור לשעה וחצי": "ימי ראשון ורביעי, 18:00–19:30",
+        "תשני את המפגשים לשעתיים וחצי": "18:00–20:30",
+        "אני רוצה ללמוד בימים ראשון, שלישי וחמישי מ-19:00 עד 21:00": "ימי ראשון ושלישי וחמישי, 19:00–21:00",
+        "תקצרי את המפגש ל-90 דקות בלי הפסקה": "19:00–20:30",
+        "תשני את שעת הלימוד לשעה 17:30": "17:30–19:00",
+    }
+    for text, expected in cases.items():
+        assert ts.is_schedule_request(text), text
+        assert expected in ts.set_schedule(text), (text, ts.set_schedule(text))
+    assert ts.settings()["break"] == 0
+    # תדירות בלי ימים: לא מנחשים
+    out = ts.set_schedule("אני רוצה לשנות את תדירות המפגשים לארבע פעמים בשבוע")
+    assert "באילו ימים" in out and ts.settings()["days"] == [6, 1, 3]
+    assert "מה לשנות" in ts.set_schedule("אני רוצה לשנות את אורך השיעור")
+    assert "אחרי חצות" in ts.set_schedule("מפגש של 5 שעות בשעה 21:00")
+    for text in ("תקבעי לי שיעור נהיגה ביום שלישי ב-17:00", "תוסיפי לי לימודים מחר ב-18:00",
+                 "תקבעי פגישה עם דני ביום רביעי בשעה 10:00",
+                 "תלמדי אותי על עקומת התמורה", "מה זה עלות אלטרנטיבית", "תני לי שאלה",
+                 "כמה שעות לוקח ללמוד את הקורס", "שיעור שמע על ביקוש"):
+        assert not ts.is_schedule_request(text), text
+
+
+def test_schedule_change_wins_over_an_open_lesson(fresh):
+    course()
+    run(tutor_teach.start_lesson(1, "יחידה 1", None))
+    assert tutor.last_assistant(1).startswith("[שיעור]")             # שיעור פתוח
+    out = run(tutor.quick(1, "אני רוצה לשנות את אורך השיעור לשעה וחצי ואת התדירות לשלוש פעמים בשבוע"))
+    assert out.startswith("עודכן: ימי ראשון ורביעי, 18:00–19:30")
+    assert "לגבי 3 מפגשים בשבוע: באילו ימים?" in out and "🗓 מפגשי הלימוד" in out
