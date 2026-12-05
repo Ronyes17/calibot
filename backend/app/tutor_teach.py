@@ -517,8 +517,8 @@ AUDIO_PROMPT = (
 )
 
 # הקראה: קטעים קצרים נשמעים טבעיים יותר מטקסט ארוך אחד, ויש הפסקה בין פסקאות
-AUDIO_CHUNK = 650
-PAUSE_SEC = 0.55
+AUDIO_CHUNK = 900
+PAUSE_SEC = 0.3
 EDGE_RATE = os.getenv("TTS_LESSON_RATE", "-7%")       # קצת יותר לאט מברירת המחדל
 # הנחיית סגנון בתוך הטקסט מוקראת בקול בדגמי ההקראה החדשים, אז כברירת מחדל
 # אין הנחיה: הטון בא מהתסריט עצמו, שנכתב כדיבור. אפשר להגדיר ב-.env למודל
@@ -527,22 +527,36 @@ LESSON_STYLE = os.getenv("TTS_GEMINI_LESSON_STYLE", "")
 SAMPLE_RATE = 24000
 
 
-def speech_chunks(script: str, limit: int = AUDIO_CHUNK) -> list[str]:
-    """מחלק תסריט לקטעי הקראה: לפי פסקאות, ופסקה ארוכה לפי משפטים."""
-    chunks = []
+def speech_chunks(script: str, limit: int = 0) -> list[str]:
+    """
+    מחלק תסריט לקטעי הקראה. פסקאות רצופות נארזות יחד עד לאורך הקטע, כי כל
+    קטע הוא קריאה נפרדת למנוע הקול ויש שתיקה בתפר: קטע לכל משפט נשמע מקוטע.
+    פסקה ארוכה מהגבול נחתכת בין משפטים.
+    """
+    limit = limit or AUDIO_CHUNK
+    pieces = []
     for para in re.split(r"\n\s*\n", script):
         para = re.sub(r"\s+", " ", para).strip()
         if not para:
             continue
+        if len(para) <= limit:
+            pieces.append(para)
+            continue
         current = ""
         for sentence in re.split(r"(?<=[.!?])\s+", para):
             if current and len(current) + len(sentence) + 1 > limit:
-                chunks.append(current)
+                pieces.append(current)
                 current = sentence
             else:
                 current = f"{current} {sentence}".strip()
         if current:
-            chunks.append(current)
+            pieces.append(current)
+    chunks = []
+    for piece in pieces:
+        if chunks and len(chunks[-1]) + len(piece) + 1 <= limit:
+            chunks[-1] += "\n" + piece              # שורה חדשה: נשימה קצרה, לא תפר
+        else:
+            chunks.append(piece)
     return chunks
 
 

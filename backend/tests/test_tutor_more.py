@@ -315,8 +315,12 @@ def test_speech_chunks_and_voice_pipeline(monkeypatch):
     script = ("שלום רון. היום נדבר על ביקוש.\n\n" + "זה משפט ארוך למדי על ביקוש והיצע. " * 30
               + "\n\nזהו, נתראה.")
     chunks = tutor_teach.speech_chunks(script, limit=200)
-    assert chunks[0] == "שלום רון. היום נדבר על ביקוש." and chunks[-1] == "זהו, נתראה."
+    assert chunks[0].startswith("שלום רון. היום נדבר על ביקוש.") and chunks[-1].endswith("זהו, נתראה.")
     assert all(len(c) <= 200 for c in chunks) and len(chunks) > 5
+    # פסקאות קצרות נארזות לקטע אחד: שיעור של 40 משפטים קצרים אינו 40 קריאות
+    short = "\n\n".join(f"משפט קצר מספר {i}." for i in range(40))
+    packed = tutor_teach.speech_chunks(short)
+    assert len(packed) == 1 and packed[0].count("\n") == 39
     from app import tts
     calls = {"gemini": 0, "edge": 0, "encoded": None}
 
@@ -336,6 +340,7 @@ def test_speech_chunks_and_voice_pipeline(monkeypatch):
     monkeypatch.setattr(tts, "gemini_pcm", gemini)
     monkeypatch.setattr(tutor_teach, "_edge_pcm", edge)
     monkeypatch.setattr(tutor_teach, "_ffmpeg", ffmpeg)
+    monkeypatch.setattr(tutor_teach, "AUDIO_CHUNK", 12)
     assert run(tutor_teach._synthesize_long("פסקה אחת.\n\nפסקה שתיים.\n\nפסקה שלוש.")) == b"mp3"
     # הקול הטבעי נפל בקטע השלישי: כל השיעור מוקרא מחדש בקול אחד, עם הפסקות בין הפסקאות
     assert calls["gemini"] == 3 and calls["edge"] == 3
