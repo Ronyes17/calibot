@@ -185,6 +185,8 @@ def init_tables() -> None:
     tutor_rubric.init_tables()
     from app import tutor_sessions
     tutor_sessions.init_tables()
+    from app import tutor_live
+    tutor_live.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -212,6 +214,8 @@ def register(owner_chat_id) -> None:
     tutor_sessions.register()
     from app import tutor_deck
     tutor_deck.register()
+    from app import tutor_live
+    tutor_live.register()
 
 
 # ================================================================ עזרים
@@ -1655,6 +1659,9 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     reply = (await tutor_sessions.quick(chat_id, t)
              if tutor_sessions.is_plan_request(t) or tutor_sessions.is_schedule_request(t)
              else None)
+    if reply is None:
+        from app import tutor_live
+        reply = await tutor_live.quick(chat_id, t)
     if reply is None:
         reply = await tutor_teach.quick(chat_id, t)
     if reply is None:
