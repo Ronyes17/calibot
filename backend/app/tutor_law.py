@@ -187,7 +187,7 @@ def page_url(page: str) -> str:
     return f"https://{HOST}/wiki/" + quote(page.replace(" ", "_"))
 
 
-async def fetch(page: str) -> tuple[Optional[str], str]:
+async def fetch(page: str, hops: int = 0) -> tuple[Optional[str], str]:
     """(נוסח גולמי, שגיאה). נוסח None = לא הושג."""
     url = f"https://{HOST}/w/index.php"
     try:
@@ -204,7 +204,9 @@ async def fetch(page: str) -> tuple[Optional[str], str]:
         return None, f"ויקיטקסט החזיר שגיאה ({resp.status_code}). נסה שוב מאוחר יותר."
     m = re.match(r"\s*#(?:הפניה|REDIRECT)\s*\[\[([^\]|#]+)", resp.text)
     if m and m.group(1).strip() != page:
-        return await fetch(m.group(1).strip())
+        if hops >= 3:
+            return None, "הדף מפנה לדף אחר שוב ושוב. שלח קישור ישיר לדף החוק."
+        return await fetch(m.group(1).strip(), hops + 1)
     return resp.text, ""
 
 

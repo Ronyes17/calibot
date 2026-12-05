@@ -111,7 +111,7 @@ def main() -> int:
 
     # מה כבר עובד בשרת
     try:
-        state = api.get(f"{base}/study/rg/done", params={"token": token}).json()
+        state = _server_get(api, f"{base}/study/rg/done", token).json()
         done = set(state["done"])
         # רשימת הקורסים מנוהלת בשרת ('הוסיפי קורס' בטלגרם). שרת ישן: לפי הקובץ המקומי.
         if state.get("courses"):
@@ -288,6 +288,17 @@ def _ffmpeg(playlist: str, out: Path) -> None:
         check=True, timeout=900)
 
 
+def _server_get(client, url, token, params=None, **kwargs):
+    """
+    קריאה לשרת של ניקול. הטוקן נשלח בכותרת ולא בכתובת, כדי שלא יירשם ביומני
+    הגישה. שרת בגרסה ישנה מכיר רק טוקן בכתובת, ואז מנסים שוב כך.
+    """
+    resp = client.get(url, headers={"X-Study-Token": token}, params=params or {}, **kwargs)
+    if getattr(resp, "status_code", 200) == 403:
+        resp = client.get(url, params={**(params or {}), "token": token}, **kwargs)
+    return resp
+
+
 def _mark(api, base, token, item, kind, files):
     try:
         api.post(f"{base}/study/rg/upload", headers={"X-Study-Token": token},
@@ -315,7 +326,7 @@ def _asked_to_run() -> bool:
     base = os.environ.get("NIKOL_URL", "").rstrip("/")
     token = os.environ.get("STUDY_UPLOAD_TOKEN", "")
     try:
-        r = httpx.get(f"{base}/study/rg/command", params={"token": token}, timeout=20.0)
+        r = _server_get(httpx, f"{base}/study/rg/command", token, timeout=20.0)
         return bool(r.json().get("run"))
     except Exception:
         return False
@@ -326,8 +337,8 @@ def _tell_finished() -> None:
     base = os.environ.get("NIKOL_URL", "").rstrip("/")
     token = os.environ.get("STUDY_UPLOAD_TOKEN", "")
     try:
-        httpx.get(f"{base}/study/rg/command",
-                  params={"token": token, "finished": 1}, timeout=20.0)
+        _server_get(httpx, f"{base}/study/rg/command", token, params={"finished": 1},
+                    timeout=20.0)
     except Exception:
         pass
 

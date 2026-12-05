@@ -52,6 +52,15 @@ def _image(message: dict) -> Optional[dict]:
     return doc if str(doc.get("mime_type", "")).startswith("image/") else None
 
 
+def _mime(raw: bytes) -> str:
+    """סוג התמונה לפי התוכן (קובץ שנשלח כמסמך יכול להיות PNG או WebP)."""
+    if raw.startswith(b"\x89PNG"):
+        return "image/png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
 def open_question(chat_id: int) -> Optional[dict]:
     """שאלת התרגול שרון עובד עליה עכשיו (נשלחה ב-6 השעות האחרונות ועוד לא נענתה)."""
     sess = tutor._session(chat_id)
@@ -94,7 +103,7 @@ async def check(chat_id: int, message: dict) -> None:
         reply = await vision.vertex_call([
             {"text": PROMPT.format(exam=tutor_teach._exam_name(q["exam"] if q else None),
                                    task=task)},
-            {"inline_data": {"mime_type": "image/jpeg",
+            {"inline_data": {"mime_type": _mime(raw),
                              "data": base64.b64encode(raw).decode("ascii")}},
         ], max_tokens=4000, timeout=120.0)
         if not reply:

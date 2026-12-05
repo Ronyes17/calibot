@@ -60,6 +60,15 @@ PROMPT = (
 )
 
 
+MAX_IMAGE_PX = 2600                     # טלגרם דוחה תמונות ענקיות; טבלה רחבה מקבלת רזולוציה נמוכה יותר
+
+
+def _png(page) -> bytes:
+    side = max(page.rect.width, page.rect.height)
+    dpi = int(min(150, max(60, MAX_IMAGE_PX * 72 / side)))
+    return page.get_pixmap(dpi=dpi).tobytes("png")
+
+
 # ================================================================ בדיקת המפרט
 
 def _num(v) -> Optional[float]:
@@ -279,7 +288,7 @@ def render(spec: dict) -> tuple[bytes, list[str]]:
         page.draw_circle(p, 4, color=(0, 0, 0), fill=(0, 0, 0))
         text(fitz.Point(p.x + 8, p.y - 8), tag(m), 14)
 
-    png = page.get_pixmap(dpi=150).tobytes("png")
+    png = _png(page)
     doc.close()
     return png, legend
 
@@ -390,7 +399,7 @@ def render_table(spec: dict) -> bytes:
                        color=(0.70, 0.70, 0.70), width=0.6)
     page.draw_rect(fitz.Rect(edges[-1], top, right, top + len(lines) * row_h),
                    color=(0.25, 0.25, 0.25), width=1.1)
-    png = page.get_pixmap(dpi=150).tobytes("png")
+    png = _png(page)
     doc.close()
     return png
 
@@ -491,7 +500,7 @@ def render_flow(spec: dict) -> bytes:
             page.draw_line(fitz.Point(cx, y0), fitz.Point(cx, y1), color=GREY, width=1.6)
             page.draw_line(fitz.Point(cx, y1), fitz.Point(cx - 6, y1 - 8), color=GREY, width=1.6)
             page.draw_line(fitz.Point(cx, y1), fitz.Point(cx + 6, y1 - 8), color=GREY, width=1.6)
-    png = page.get_pixmap(dpi=150).tobytes("png")
+    png = _png(page)
     doc.close()
     return png
 

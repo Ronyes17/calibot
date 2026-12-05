@@ -37,19 +37,20 @@ calendar_service = GoogleCalendarService()
 
 
 @router.get("/study/rg/done")
-async def study_rg_done(token: str = ""):
+async def study_rg_done(token: str = "", x_study_token: str = Header(default="")):
     """רשימת הכתובות שכבר עובדו — המחשב מדלג עליהן."""
     from app import tutor_rg
-    if not tutor_rg.UPLOAD_TOKEN or token != tutor_rg.UPLOAD_TOKEN:
+    if not _study_token_ok(x_study_token, token):
         raise HTTPException(status_code=403, detail="bad token")
     return {"done": tutor_rg.done_urls(), "courses": tutor_rg.courses()}
 
 
 @router.get("/study/rg/command")
-async def study_rg_command(token: str = "", finished: int = 0):
+async def study_rg_command(token: str = "", finished: int = 0,
+                           x_study_token: str = Header(default="")):
     """המחשב שואל אם רון ביקש קליטה עכשיו. finished=1 מנקה את הבקשה."""
     from app import tutor_rg
-    if not tutor_rg.UPLOAD_TOKEN or token != tutor_rg.UPLOAD_TOKEN:
+    if not _study_token_ok(x_study_token, token):
         raise HTTPException(status_code=403, detail="bad token")
     if finished:
         tutor_rg.local_finished()
@@ -68,12 +69,26 @@ async def study_rg_upload(
     המחשב הביתי מעלה את מה שהוריד מהאתר. השרת מעבד (תמלול/OCR/שאלות),
     כדי שמפתחות ה-API יישארו בשרת בלבד.
     """
-    from app import tutor_rg
-    if not tutor_rg.UPLOAD_TOKEN or x_study_token != tutor_rg.UPLOAD_TOKEN:
+    from app import tutor, tutor_rg
+    if not _study_token_ok(x_study_token):
         raise HTTPException(status_code=403, detail="bad token")
-    blobs = [b for b in [await f.read() for f in files] if b]
     if kind not in ("video", "booklet"):
         raise HTTPException(status_code=400, detail="bad kind")
+    if not tutor._one("SELECT 1 AS x FROM tutor_exams WHERE code = ?", (exam,)):
+        raise HTTPException(status_code=400, detail="bad exam")
+    if not tutor_rg.site_url(url) or len(url) > 600:
+        raise HTTPException(status_code=400, detail="bad url")
+    lesson, title = lesson[:200], title[:300]
+    if len(files) > tutor_rg.MAX_UPLOAD_FILES:
+        raise HTTPException(status_code=413, detail="too many files")
+    blobs, total = [], 0
+    for f in files:
+        blob = await f.read(tutor_rg.MAX_UPLOAD_BYTES + 1)
+        total += len(blob)
+        if total > tutor_rg.MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="too large")
+        if blob:
+            blobs.append(blob)
     if not blobs:                         # המחשב מסמן פריט כ"דולג" (אין סרטון/DRM)
         await tutor_rg._register_done(exam, kind, url, lesson, title)
         return {"status": "ok", "result": "skipped"}
@@ -203,9 +218,42 @@ async def oauth_callback(request: Request):
 from collections import deque
 _seen_updates: deque = deque(maxlen=500)
 
+# הסוד שטלגרם מצרף לכל עדכון (X-Telegram-Bot-Api-Secret-Token). נקבע רק אחרי
+# שהוובהוק נרשם איתו בהצלחה; עד אז, ואם WEBHOOK_SECRET_ENFORCE=0, אין בדיקה.
+_webhook_secret: str = ""
+
+
+def webhook_secret(bot_token: str) -> str:
+    """סוד יציב שנגזר מהטוקן של הבוט, כך שאין מה להגדיר ואין מה לשמור."""
+    import hashlib
+    import hmac
+    return hmac.new((bot_token or "").encode(), b"nikol-webhook", hashlib.sha256).hexdigest()
+
+
+def expect_webhook_secret(secret: str) -> None:
+    import os
+    global _webhook_secret
+    _webhook_secret = secret if os.getenv("WEBHOOK_SECRET_ENFORCE", "1") != "0" else ""
+
+
+def _same(a: str, b: str) -> bool:
+    import hmac
+    return hmac.compare_digest((a or "").encode(), (b or "").encode())
+
+
+def _study_token_ok(*candidates: str) -> bool:
+    from app import tutor_rg
+    return bool(tutor_rg.UPLOAD_TOKEN) and any(
+        c and _same(c, tutor_rg.UPLOAD_TOKEN) for c in candidates)
+
 
 @router.post("/webhook")
-async def telegram_webhook(update: TelegramUpdate):
+async def telegram_webhook(
+        update: TelegramUpdate,
+        x_telegram_bot_api_secret_token: str = Header(default="")):
+    if _webhook_secret and not _same(x_telegram_bot_api_secret_token, _webhook_secret):
+        logger.warning("נדחה עדכון בלי הסוד של טלגרם (לא הגיע מטלגרם)")
+        raise HTTPException(status_code=403, detail="forbidden")
     # טלגרם שולח שוב עדכון שלא נענה מהר. בלי זה הודעה קולית איטית
     # טופלה פעמיים (שני תמלולים, שתי תשובות).
     uid = getattr(update, "update_id", None)
