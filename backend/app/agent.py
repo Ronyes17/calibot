@@ -405,6 +405,9 @@ READ_TOOLS |= _tutor_teach.READ
 from app import tutor_chart as _tutor_chart  # noqa: E402
 TOOLS += _tutor_chart.TOOLS
 READ_TOOLS |= _tutor_chart.READ
+from app import tutor_formulas as _tutor_formulas  # noqa: E402
+TOOLS += _tutor_formulas.TOOLS
+READ_TOOLS |= _tutor_formulas.READ
 
 # מוזרק מבחוץ כדי שהמודול יישאר נבדק בלי גוגל
 _read_executors: dict = {}

@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS tutor_card_units (unit_id INTEGER PRIMARY KEY);
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
-    tutor.add_columns("tutor_cards", tutor.FSRS_COLUMNS)
+    tutor.add_columns("tutor_cards", {**tutor.FSRS_COLUMNS, "kind": "TEXT"})
 
 
 # ================================================================ הקשר מהחומר
@@ -174,7 +174,11 @@ LESSON_PROMPT = (
     "אם רון טעה או כתב שלא הבין — אל תתקדמי: הסבירי את אותו צעד בדרך אחרת ושאלי "
     "שוב. היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים שלא מופיעים "
     "בו. אחרי חמישה-שישה צעדים, או כשהנושא כוסה, סכמי בשלוש נקודות קצרות וכתבי "
-    "בשורה האחרונה בדיוק: [סוף]\n\n"
+    "בשורה האחרונה בדיוק: [סוף]\n"
+    "כשטבלה מבהירה את הצעד (מאזן, דוח, פקודת יומן, לוח סילוקין, השוואה) — ורק "
+    "אז — הוסיפי אחרי הטקסט שורה אחת שמתחילה ב-[טבלה] ואחריה JSON: "
+    '{{"title": "...", "columns": ["..."], "rows": [["...", "..."]]}}. מספרים '
+    "כמחרוזות, והסכומים חייבים להסתכם נכון.\n\n"
     "חומר הקורס:\n{context}\n\nהשיחה עד כה:\n{dialogue}\n\nהתור שלך:"
 )
 
@@ -184,6 +188,24 @@ def _dialogue(history: list) -> str:
         return "(השיעור מתחיל עכשיו. פתחי במשפט אחד על מה נלמד, ואז הצעד הראשון.)"
     return "\n".join(("ניקול: " if h["r"] == "t" else "רון: ") + h["x"]
                      for h in history[-10:])
+
+
+def _split_table(reply: str) -> tuple[str, Optional[dict]]:
+    """מפריד את שורת ה-[טבלה] (אם יש) מהטקסט. טבלה לא תקינה פשוט נזרקת."""
+    from app import tutor_chart
+    m = re.search(r"\[טבלה\]\s*(\{.*\})\s*$", reply, re.S)
+    if not m:
+        return reply.replace("[טבלה]", "").strip(), None
+    return reply[:m.start()].strip(), tutor_chart.clean_table(tutor._parse_json(m.group(1)))
+
+
+async def _send_table(chat_id: int, table: Optional[dict]) -> None:
+    """הטבלה נשלחת אחרי הטקסט, כתמונה; בלי גופן עברי — כטקסט."""
+    if not table:
+        return
+    from app import features, tutor_chart
+    if not await tutor_chart.send_table_spec(chat_id, table):
+        await features.send_long(chat_id, "📊 " + tutor_chart.table_as_text(table))
 
 
 async def _lesson_turn(chat_id: int, state: dict, student: Optional[str]) -> None:
@@ -199,17 +221,19 @@ async def _lesson_turn(chat_id: int, state: dict, student: Optional[str]) -> Non
         await _say(chat_id, BUSY, LESSON_TAG)
         return
     done = "[סוף]" in reply
-    reply = reply.replace("[סוף]", "").strip()
+    reply, table = _split_table(reply.replace("[סוף]", ""))
     history.append({"r": "t", "x": reply})
     if done:
         _clear(chat_id)
         await _say(chat_id, "🎓 " + reply + "\n\nסיימנו את השיעור. לתרגול: 'תני לי שאלה'.")
+        await _send_table(chat_id, table)
     else:
         _save(chat_id, "lesson", state["exam"], state["topic"], state["context"], history)
         first = len(history) == 1
         await _say(chat_id, "🎓 " + reply
                    + ("\n\n(ענה בחופשיות, בכתב או בקול. לעצירה: 'מספיק'.)" if first else ""),
                    LESSON_TAG)
+        await _send_table(chat_id, table)
 
 
 async def start_lesson(chat_id: int, topic: str = "", exam: Optional[dict] = None) -> str:
@@ -496,12 +520,14 @@ async def _generate_cards(exam: dict, unit: dict) -> int:
     return count
 
 
-def _due_card(exam_code: str = "", exclude: int = -1) -> Optional[dict]:
-    where = "AND exam = ?" if exam_code else ""
+def _due_card(exam_code: str = "", exclude: int = -1, kind: str = "") -> Optional[dict]:
+    """kind='formula' = רק כרטיסיות נוסחה; ריק = הכול."""
+    where = ("AND exam = ? " if exam_code else "") + ("AND kind = ? " if kind else "")
     return tutor._one(
-        f"SELECT * FROM tutor_cards WHERE due <= ? AND id != ? {where} "
+        f"SELECT * FROM tutor_cards WHERE due <= ? AND id != ? {where}"
         "ORDER BY due, reps, id LIMIT 1",
-        (tutor._today().isoformat(), exclude, *([exam_code] if exam_code else [])))
+        (tutor._today().isoformat(), exclude, *([exam_code] if exam_code else []),
+         *([kind] if kind else [])))
 
 
 async def _more_cards(exam_code: str = "") -> bool:
@@ -578,7 +604,8 @@ async def handle_card_callback(callback: dict) -> None:
         await tutor._tg("editMessageReplyMarkup", {
             "chat_id": chat_id, "message_id": message_id,
             "reply_markup": {"inline_keyboard": []}})
-        nxt = _due_card(card["exam"], exclude=card["id"])
+        nxt = _due_card(card["exam"], exclude=card["id"],
+                        kind="formula" if card.get("kind") == "formula" else "")
         if nxt:
             await _send_card(chat_id, nxt)
         else:

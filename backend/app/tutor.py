@@ -178,6 +178,8 @@ def init_tables() -> None:
     from app import tutor_exam, tutor_teach
     tutor_exam.init_tables()
     tutor_teach.init_tables()
+    from app import tutor_formulas
+    tutor_formulas.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -199,6 +201,8 @@ def register(owner_chat_id) -> None:
     tutor_teach.register()
     from app import tutor_chart
     tutor_chart.register()
+    from app import tutor_formulas
+    tutor_formulas.register()
 
 
 # ================================================================ עזרים
@@ -1531,12 +1535,26 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
             _spawn(_url_ingest(chat_id, url, exam))
         return (f"קולטת {len(links)} בחינות עבר ברקע. הודעה תגיע על כל אחת."
                 if len(links) > 1 else "קולטת את בחינת העבר ברקע. הודעה תגיע כשזה מוכן.")
+    # ניהול רשימת הקורסים לקליטה
+    if re.search(r"^\s*(הוסיפי|תוסיפי|להוסיף|הוספת)\s+(את ה)?קורס", text):
+        url = next(iter(re.findall(r"https?://\S+", text)), "")
+        if not url:
+            return ("שלח את הקישור לדף הקורס: 'הוסיפי קורס <קישור> <שם הבחינה>'. "
+                    "את הקישור מעתיקים מדף הקורס באתר.")
+        return tutor_rg.add_course(url.rstrip(").,"),
+                                   resolve_exam(re.sub(r"https?://\S+", " ", text)))
+    if re.search(r"^\s*(הסירי|תסירי|מחקי|תמחקי)\s+(את ה)?קורס", text):
+        return tutor_rg.remove_course(text)
+    if re.search(r"^\s*(רשימת ה?קורסים|אילו קורסים|איזה קורסים|הקורסים שלי)", text):
+        return tutor_rg.courses_text()
     from app import tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
     reply = await tutor_teach.quick(chat_id, t)
     if reply is None:
-        from app import tutor_chart
-        reply = await tutor_chart.quick(chat_id, t)
+        from app import tutor_chart, tutor_formulas
+        reply = await tutor_formulas.quick(chat_id, t)
+        if reply is None:
+            reply = await tutor_chart.quick(chat_id, t)
     if reply is not None:
         return reply
     if len(t) > 40:

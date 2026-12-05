@@ -111,7 +111,13 @@ def main() -> int:
 
     # מה כבר עובד בשרת
     try:
-        done = set(api.get(f"{base}/study/rg/done", params={"token": token}).json()["done"])
+        state = api.get(f"{base}/study/rg/done", params={"token": token}).json()
+        done = set(state["done"])
+        # רשימת הקורסים מנוהלת בשרת ('הוסיפי קורס' בטלגרם). שרת ישן: לפי הקובץ המקומי.
+        if state.get("courses"):
+            courses = [(exam, slug) for exam, slug in state["courses"]]
+        else:
+            courses = list(courses.items())
     except Exception as exc:
         log(f"לא הצלחתי לשאול את השרת מה כבר נקלט: {exc}")
         return 1
@@ -119,7 +125,7 @@ def main() -> int:
     # הפריט הבא: לפי סדר הקורסים, ובתוך קורס לפי סדר הדף
     item = None
     booklets = _load_booklets()
-    for exam, slug in courses.items():
+    for exam, slug in courses:
         try:
             page = anon.get(f"{rg.BASE}/courses/{slug}/")
         except Exception as exc:
