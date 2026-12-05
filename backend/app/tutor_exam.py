@@ -388,8 +388,7 @@ async def try_text_answer(chat_id: int, text: str) -> bool:
     sim = active_sim(chat_id)
     if not sim:
         return False
-    last = db.get_history(chat_id, limit=1)
-    if not last or not last[0]["content"].startswith("[סימולציה]"):
+    if not tutor.last_assistant(chat_id).startswith("[סימולציה]"):
         return False
     idx = tutor.LETTERS.find(t) if t in tutor.LETTERS else (int(t) - 1 if t.isdigit() else -1)
     item = _item(sim["id"], sim["current_pos"])

@@ -174,8 +174,9 @@ def init_tables() -> None:
             conn.execute(
                 f"INSERT OR IGNORE INTO tutor_exams ({', '.join(cols)}) "
                 f"VALUES ({', '.join('?' * len(cols))})", values)
-    from app import tutor_exam
+    from app import tutor_exam, tutor_teach
     tutor_exam.init_tables()
+    tutor_teach.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -193,6 +194,8 @@ def register(owner_chat_id) -> None:
     tutor_rg.register()
     from app import tutor_exam
     tutor_exam.register()
+    from app import tutor_teach
+    tutor_teach.register()
 
 
 # ================================================================ עזרים
@@ -240,6 +243,18 @@ def _parse_json(raw: Optional[str]):
 async def _tg(method: str, payload: dict) -> Optional[dict]:
     from app import confirm
     return await confirm._tg(method, payload)
+
+
+def last_assistant(chat_id: int) -> str:
+    """
+    ההודעה האחרונה שניקול שלחה. כך מזהים "רון עונה עכשיו לשאלה/לשיעור":
+    הודעת המשתמש שפתחה את התרגול נרשמת אחרי ההודעה שלנו, ולכן לא מסתכלים
+    על ההודעה האחרונה בשיחה אלא על האחרונה של ניקול.
+    """
+    for m in reversed(db.get_history(chat_id, limit=4)):
+        if m["role"] == "assistant":
+            return m["content"]
+    return ""
 
 
 def exams(only_active: bool = False) -> list[dict]:
@@ -958,6 +973,15 @@ def _next_keyboard(exam: str) -> dict:
     ]]}
 
 
+def _after_keyboard(q: dict, choice: int) -> dict:
+    """אחרי תשובה: המשך רגיל, ובתשובה שגויה גם כפתור אבחון."""
+    keyboard = _next_keyboard(q["exam"])
+    if choice != q["correct"]:
+        keyboard["inline_keyboard"].insert(0, [
+            {"text": "🔍 למה טעיתי?", "callback_data": f"tq:w:{q['id']}:{choice}"}])
+    return keyboard
+
+
 async def send_question(chat_id: int, q: dict, pushed: bool = False) -> bool:
     text = _question_text(q)
     resp = await _tg("sendMessage", {"chat_id": chat_id, "text": text[:4000],
@@ -1064,6 +1088,10 @@ async def handle_callback(callback: dict) -> None:
         from app import tutor_exam
         await tutor_exam.handle_callback(callback)
         return
+    if str(callback.get("data", "")).startswith("tc:"):
+        from app import tutor_teach
+        await tutor_teach.handle_card_callback(callback)
+        return
     chat_id = callback["message"]["chat"]["id"]
     message_id = callback["message"]["message_id"]
     await _tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -1078,6 +1106,13 @@ async def handle_callback(callback: dict) -> None:
     if verb == "x":
         await strip_buttons()
         await _tg("sendMessage", {"chat_id": chat_id, "text": "סגרנו. " + today_line()})
+        return
+    if verb == "m":                                   # תרגול טעויות מהיומן
+        from app import tutor_teach
+        await strip_buttons()
+        reply = await tutor_teach.practice_mistake(chat_id)
+        if reply:
+            await _tg("sendMessage", {"chat_id": chat_id, "text": reply})
         return
     if verb == "n":
         await strip_buttons()
@@ -1099,7 +1134,13 @@ async def handle_callback(callback: dict) -> None:
         text = await grade_mcq(chat_id, q, int(parts[3]))
         db.add_message(chat_id, "assistant", text[:1500])
         await _tg("sendMessage", {"chat_id": chat_id, "text": text[:4000],
-                                  "reply_markup": _next_keyboard(q["exam"])})
+                                  "reply_markup": _after_keyboard(q, int(parts[3]))})
+    elif verb == "w":                                 # למה טעיתי?
+        from app import tutor_teach
+        await _tg("editMessageReplyMarkup",
+                  {"chat_id": chat_id, "message_id": message_id,
+                   "reply_markup": _next_keyboard(q["exam"])})
+        await tutor_teach.diagnose(chat_id, q, int(parts[3]))
     elif verb == "h":                                 # רמז
         _exec("UPDATE tutor_session SET hints = hints + 1 WHERE chat_id = ? "
               "AND question_id = ?", (chat_id, q["id"]))
@@ -1146,8 +1187,7 @@ async def try_text_answer(chat_id: int, text: str) -> bool:
     if _now() - datetime.fromisoformat(sess["asked_at"]) > timedelta(hours=6):
         return False
     # רק כשהשאלה היא הדבר האחרון בשיחה — אחרת "2" יכול להיות תשובה למשהו אחר
-    last = db.get_history(chat_id, limit=1)
-    if not last or not last[0]["content"].startswith("[שאלת תרגול]"):
+    if not last_assistant(chat_id).startswith("[שאלת תרגול]"):
         return False
     q = _one("SELECT * FROM tutor_questions WHERE id = ?", (sess["question_id"],))
     if not q or q["kind"] != "mcq":
@@ -1160,7 +1200,7 @@ async def try_text_answer(chat_id: int, text: str) -> bool:
     db.add_message(chat_id, "user", text)
     db.add_message(chat_id, "assistant", reply[:1500])
     await _tg("sendMessage", {"chat_id": chat_id, "text": reply[:4000],
-                              "reply_markup": _next_keyboard(q["exam"])})
+                              "reply_markup": _after_keyboard(q, idx)})
     return True
 
 
@@ -1486,9 +1526,13 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
             _spawn(_url_ingest(chat_id, url, exam))
         return (f"קולטת {len(links)} בחינות עבר ברקע. הודעה תגיע על כל אחת."
                 if len(links) > 1 else "קולטת את בחינת העבר ברקע. הודעה תגיע כשזה מוכן.")
+    from app import tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
+    reply = await tutor_teach.quick(chat_id, t)
+    if reply is not None:
+        return reply
     if len(t) > 40:
-        return None
+        return await tutor_teach.intercept(chat_id, text)
     reply = await tutor_exam.quick(chat_id, t)
     if reply is not None:
         return reply
@@ -1505,7 +1549,7 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         result = await study_next(exam["name"] if exam else "")
         consume_question_sent(chat_id)
         return "" if result == SENT else result
-    return None
+    return await tutor_teach.intercept(chat_id, text)
 
 
 READ_EXECUTORS = {

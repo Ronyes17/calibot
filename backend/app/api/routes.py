@@ -218,7 +218,7 @@ async def telegram_webhook(update: TelegramUpdate):
         chat_id = update.callback_query["message"]["chat"]["id"]
         if not policy.is_allowed(chat_id):
             return {"status": "ok"}
-        if str(update.callback_query.get("data", "")).startswith(("tq:", "ts:")):
+        if str(update.callback_query.get("data", "")).startswith(("tq:", "ts:", "tc:")):
             from app import tutor
             await tutor.handle_callback(update.callback_query)
             return {"status": "ok"}
