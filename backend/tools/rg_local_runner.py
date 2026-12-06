@@ -118,6 +118,15 @@ def main() -> int:
             courses = [(exam, slug) for exam, slug in state["courses"]]
         else:
             courses = list(courses.items())
+        # לא מעלים מהר ממה שהשרת מעבד: אחרת התור והדיסק שלו מתמלאים, וכשהמכסה
+        # של התמלול נגמרת כל מה שהועלה נכשל.
+        if state.get("pause_until"):
+            until = state["pause_until"][:16].replace("T", " ")
+            log(f"השרת השהה את הקליטה: מכסת התמלול נגמרה. ממשיכים ב-{until}.")
+            return 5
+        if state.get("queued", 0) >= state.get("max_queue", 10 ** 9):
+            log(f"השרת עוד מעבד {state['queued']} פריטים — מחכה שיתפנה.")
+            return 6
     except Exception as exc:
         log(f"לא הצלחתי לשאול את השרת מה כבר נקלט: {exc}")
         return 1
@@ -396,6 +405,13 @@ def _loop_body(idle: int, remote: bool) -> int:
             return 4
         if rc == 2:
             return 2
+        if rc in (5, 6):                              # השרת ביקש לחכות
+            try:
+                time.sleep(600 if rc == 5 else 60)
+            except KeyboardInterrupt:
+                log("נעצר ידנית.")
+                return 0
+            continue
         if rc == 0 and _nothing_left:
             idle += 1
             if idle >= 2:

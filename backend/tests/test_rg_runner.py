@@ -214,3 +214,36 @@ def test_daily_cap_blocks_videos_but_not_booklets(monkeypatch, tmp_path):
     r._capped = False
     assert r.main() == 0                                 # עכשיו רק סרטון נשאר: לא נקלט
     assert len(posted) == 1 and r._capped is True
+
+
+def test_runner_waits_when_the_server_is_paused_or_its_queue_is_full(monkeypatch, tmp_path):
+    r = load()
+    monkeypatch.setattr(r, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(r, "BOOKLETS", tmp_path / "rg_booklets.json")
+    monkeypatch.setattr(r, "LOCK", tmp_path / "rg_loop.lock")
+    monkeypatch.setattr(r.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    for k, v in {"NIKOL_URL": "https://nikol", "STUDY_UPLOAD_TOKEN": "tok",
+                 "RG_COOKIE": "wordpress_logged_in_a=b", "RG_IGNORE_WINDOW": "1"}.items():
+        monkeypatch.setenv(k, v)
+    state, site_calls = {}, []
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url, **k):
+            if url.endswith("/study/rg/done"):
+                assert k["headers"]["X-Study-Token"] == "tok"        # לא בכתובת
+                return _Resp(data=state)
+            site_calls.append(url)
+            return _Resp(status=404)
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", Client)
+    state.update({"done": [], "queued": 2, "max_queue": 6,
+                  "pause_until": "2026-12-07T09:00:00+02:00"})
+    assert r.main() == 5 and site_calls == []                        # לא פונים לאתר בכלל
+    state.update({"pause_until": "", "queued": 6})
+    assert r.main() == 6 and site_calls == []
+    state.update({"queued": 5})
+    assert r.main() not in (5, 6) and site_calls                     # יש מקום: ממשיכים

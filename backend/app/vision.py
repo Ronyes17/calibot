@@ -79,6 +79,28 @@ RECEIPT_PROMPT = (
 RECEIPT_HINTS = ("קבלה", "חשבונית", "הוצאה", "שילמתי", "קניתי")
 
 last_error = ""   # גוף השגיאה האחרונה מ-Vertex, לאבחון
+quota_until = 0.0   # עד מתי (time.time) המכסה היומית של Gemini חסומה; 0 = לא חסומה
+
+
+def _note_quota(body: str) -> None:
+    """מכסה יומית שנגמרה: גוגל כותבת בעוד כמה זמן לנסות שוב ("retry in 20h24m5s")."""
+    import re
+    import time
+    global quota_until
+    if "per day" not in body.lower() and "perday" not in body.lower():
+        return                                        # מגבלה לדקה: עוברת מעצמה
+    m = re.search(r"retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", body)
+    secs = 0.0
+    if m:
+        secs = (int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
+                + float(m.group(3) or 0))
+    quota_until = max(quota_until, time.time() + min(max(secs, 1800), 24 * 3600))
+
+
+def quota_blocked() -> float:
+    """כמה שניות עד שהמכסה היומית של Gemini מתחדשת (0 = זמינה)."""
+    import time
+    return max(0.0, quota_until - time.time())
 
 _credentials = None
 _project_id: Optional[str] = None
@@ -175,6 +197,8 @@ async def vertex_call(parts: list, max_tokens: int = 8192,
                 logger.error("Vertex %s: %s", resp.status_code, resp.text[:800])
                 global last_error
                 last_error = resp.text[:800]
+                if resp.status_code == 429:
+                    _note_quota(resp.text[:2000])
                 return None
             data = resp.json()
         parts_out = data["candidates"][0]["content"]["parts"]

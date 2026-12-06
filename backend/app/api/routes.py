@@ -42,7 +42,11 @@ async def study_rg_done(token: str = "", x_study_token: str = Header(default="")
     from app import tutor_rg
     if not _study_token_ok(x_study_token, token):
         raise HTTPException(status_code=403, detail="bad token")
-    return {"done": tutor_rg.done_urls(), "courses": tutor_rg.courses()}
+    paused = tutor_rg.pause_until()
+    return {"done": tutor_rg.done_urls(), "courses": tutor_rg.courses(),
+            # המחשב מעלה מהר ממה שהשרת מעבד: הוא מחכה כשהתור מלא או כשהמכסה נגמרה
+            "queued": tutor_rg.queued(), "max_queue": tutor_rg.MAX_QUEUE,
+            "pause_until": paused.isoformat() if paused else ""}
 
 
 @router.get("/study/rg/command")
@@ -79,6 +83,8 @@ async def study_rg_upload(
     if not tutor_rg.site_url(url) or len(url) > 600:
         raise HTTPException(status_code=400, detail="bad url")
     lesson, title = lesson[:200], title[:300]
+    if tutor_rg.pause_until():
+        raise HTTPException(status_code=503, detail="paused: quota")
     if len(files) > tutor_rg.MAX_UPLOAD_FILES:
         raise HTTPException(status_code=413, detail="too many files")
     blobs, total = [], 0

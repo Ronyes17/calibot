@@ -479,12 +479,54 @@ async def _register_done(exam, kind, url, lesson, title):
             (exam, kind, url, lesson, title, tutor._now().isoformat()))
 
 
+class QuotaExhausted(Exception):
+    """שירותי התמלול/הקריאה לא זמינים כרגע (מכסה). הפריט חוזר לתור ולא נכשל."""
+
+
+MAX_QUEUE = int(os.getenv("RG_MAX_QUEUE", 6))        # כמה פריטים המחשב רשאי להעלות מראש
+PAUSE_DEFAULT_MIN = 45                                # כשלא ידוע מתי המכסה מתחדשת
+_pause_notified = ""
+
+
+def pause_until() -> Optional[datetime]:
+    """עד מתי העיבוד בשרת מושהה בגלל מכסה (None = לא מושהה)."""
+    raw = kv_get("rg_quota_until")
+    if not raw:
+        return None
+    until = datetime.fromisoformat(raw)
+    return until if until > tutor._now() else None
+
+
+def _pause(seconds: float) -> datetime:
+    until = tutor._now() + timedelta(seconds=max(seconds, PAUSE_DEFAULT_MIN * 60))
+    current = pause_until()
+    if current is None or until > current:
+        kv_set("rg_quota_until", until.isoformat())
+    return pause_until()
+
+
+def queued() -> int:
+    return tutor._one("SELECT COUNT(*) AS n FROM tutor_rg_items "
+                      "WHERE state = 'processing'")["n"]
+
+
+def _transcript_ok(text: str) -> bool:
+    """תמלול שלם: מספיק טקסט, ואף מקטע לא נפל (מקטע חסר = יחידה עם חור באמצע)."""
+    return len(text.strip()) >= 100 and "לא תומלל]" not in text
+
+
 async def ingest_video_bytes(exam_code, url, lesson, title, audio):
+    from app import vision
     exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (exam_code,))
     if not exam:
         return f"בחינה לא מוכרת: {exam_code}"
     text = await tutor.transcribe_audio(audio)
-    if len(text.strip()) < 100:
+    if not _transcript_ok(text):
+        if vision.quota_blocked():
+            raise QuotaExhausted("תמלול")              # המכסה נגמרה: לא אשמת הקובץ
+        if "לא תומלל]" in text:
+            # חלק מהמקטעים לא תומללו: לא שומרים יחידה עם חור. ניסיון חוזר, עד 3.
+            raise RuntimeError("תמלול חלקי")
         return "תמלול ריק"
     unit_id, is_new = tutor.save_unit(exam_code, title, "transcript", text, source=url)
     if is_new and QUESTIONS_PER_VIDEO > 0:
@@ -498,7 +540,12 @@ async def ingest_booklet_bytes(exam_code, url, lesson, title, images):
     exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (exam_code,))
     if not exam:
         return f"בחינה לא מוכרת: {exam_code}"
+    from app import vision
     text = await tutor.ocr_images([(d, "image/jpeg") for d in images])
+    if len(text.strip()) < 50:
+        if vision.quota_blocked():
+            raise QuotaExhausted("קריאת חוברת")
+        return "החוברת לא נקראה"
     unit_id, is_new = tutor.save_unit(exam_code, title, "booklet", text, source=url)
     if is_new:
         unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
@@ -538,6 +585,13 @@ async def _ingest_job(exam, kind, url, lesson, title, blobs):
             tutor._exec("UPDATE tutor_rg_items SET state = 'failed', note = ? "
                         "WHERE url = ?", (str(result)[:300], url))
         logger.info("קליטה מהמחשב: %s — %s", title, result)
+    except QuotaExhausted as exc:
+        from app import vision
+        until = _pause(vision.quota_blocked())
+        tutor._exec("UPDATE tutor_rg_items SET state = 'new', note = ? WHERE url = ?",
+                    (f"ממתין למכסה ({exc})", url))
+        logger.warning("מכסה נגמרה (%s). העיבוד מושהה עד %s", exc, until)
+        await _notify_pause(until)
     except Exception as exc:
         logger.exception("עיבוד העלאה מהמחשב נכשל")
         # חוזר לתור: המחשב יביא אותו שוב בריצה הבאה (עד 3 ניסיונות)
@@ -545,6 +599,23 @@ async def _ingest_job(exam, kind, url, lesson, title, blobs):
             "UPDATE tutor_rg_items SET attempts = attempts + 1, note = ?, "
             "state = CASE WHEN attempts + 1 >= 3 THEN 'failed' ELSE 'new' END "
             "WHERE url = ?", (str(exc)[:300], url))
+
+
+async def _notify_pause(until: datetime) -> None:
+    """הודעה אחת לרון על כל השהיה, לא על כל פריט."""
+    global _pause_notified
+    stamp = until.strftime("%Y-%m-%d %H")
+    if _pause_notified == stamp or not tutor._owner:
+        return
+    _pause_notified = stamp
+    try:
+        from app import features
+        await features.send_long(tutor._owner, (
+            "📥 הקליטה הושהתה: המכסה היומית של שירות התמלול נגמרה. היא תמשיך לבד "
+            f"ב-{until:%H:%M} ({until:%d/%m}). מה שהועלה ולא עובד חזר לתור, ושום דבר "
+            "לא אבד."))
+    except Exception:
+        logger.exception("הודעת השהיה נכשלה")
 
 
 async def _queued_ingest(exam, kind, url, lesson, title, paths):
@@ -557,16 +628,29 @@ async def _queued_ingest(exam, kind, url, lesson, title, paths):
     if _ingest_lock is None:
         _ingest_lock = asyncio.Lock()
     async with _ingest_lock:
+        waited = False
         try:
+            if pause_until():
+                # המכסה נגמרה: לא מנסים (כל ניסיון מחכה דקות ונכשל). הפריט חוזר
+                # לתור והמחשב יעלה אותו שוב כשהשירות יחזור.
+                tutor._exec("UPDATE tutor_rg_items SET state = 'new' WHERE url = ? "
+                            "AND state = 'processing'", (url,))
+                return
+            waited = True
             blobs = [Path(p).read_bytes() for p in paths]
             await _ingest_job(exam, kind, url, lesson, title, blobs)
+        except OSError as exc:                        # הקובץ הזמני נעלם
+            logger.warning("קובץ העלאה חסר (%s): %s", title, exc)
+            tutor._exec("UPDATE tutor_rg_items SET state = 'new' WHERE url = ? "
+                        "AND state = 'processing'", (url,))
         finally:
             for p in paths:
                 try:
                     Path(p).unlink()
                 except OSError:
                     pass
-            await asyncio.sleep(INGEST_GAP)
+            if waited:
+                await asyncio.sleep(INGEST_GAP)
 
 
 def spawn_ingest(exam, kind, url, lesson, title, blobs):
@@ -638,8 +722,11 @@ def status_text() -> str:
         lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
         if local_command()["run"]:
             lines.append("ביקשת קליטה עכשיו — המחשב קולט ברצף (אם הוא דלוק)")
-        working = tutor._one("SELECT COUNT(*) AS n FROM tutor_rg_items "
-                             "WHERE state = 'processing'")["n"]
+        working = queued()
+        paused = pause_until()
+        if paused:
+            lines.append(f"⏸ מושהית: המכסה היומית של שירות התמלול נגמרה. תמשיך לבד "
+                         f"ב-{paused:%H:%M} ({paused:%d/%m}).")
         if working:
             lines.append(f"בעיבוד כרגע בשרת: {working}")
     elif kv_get("rg_paused"):
