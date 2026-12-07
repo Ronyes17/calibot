@@ -37,6 +37,10 @@ MAX_TEXT = 1500                 # אורך תור של רון
 MAX_SPEAK = 500                 # אורך קטע להקראה
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_TURNS = 80                  # תקרה לשיעור אחד, נגד לולאה שנתקעה בדפדפן
+DAY_HOURS = 8                   # אזור הלמידה פתוח ליום לימודים שלם
+QUIZ_REVIEW = 5                 # שאלות חזרה בחימום
+QUIZ_MAX = 15                   # שאלות לשלב תרגול אחד
+MAX_ANSWER = 3000               # תשובה לשאלה פתוחה
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tutor_live (
@@ -70,6 +74,11 @@ LIVE_PROMPT = (
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
+    # אזור הלמידה: blocks = כמה מפגשים נשארו ליום הזה (NULL = שיעור חי רגיל),
+    # studied = הקורסים שכבר נלמדו היום, step_key = השלב שהשיחה שייכת אליו,
+    # quiz = מצב התרגול של השלב
+    tutor.add_columns("tutor_live", {"blocks": "INTEGER", "studied": "TEXT",
+                                     "step_key": "TEXT", "quiz": "TEXT"})
 
 
 # ================================================================ חדרים
@@ -78,7 +87,8 @@ def _public_url() -> str:
     return (os.getenv("PUBLIC_URL") or "").rstrip("/")
 
 
-def create_room(chat_id: int, topic: str, context: str, exam: Optional[str]) -> str:
+def create_room(chat_id: int, topic: str, context: str, exam: Optional[str],
+                blocks: Optional[int] = None) -> str:
     """פותח כיתה ומחזיר את הקישור אליה ("" כשאין כתובת ציבורית לשרת)."""
     base = _public_url()
     if not base.startswith("https://"):
@@ -87,11 +97,14 @@ def create_room(chat_id: int, topic: str, context: str, exam: Optional[str]) -> 
     token = secrets.token_urlsafe(32)
     with db.get_conn() as conn:
         conn.execute("DELETE FROM tutor_live WHERE expires_at < ?", (now.isoformat(),))
+        if blocks is not None:                        # אזור למידה אחד בכל רגע
+            conn.execute("DELETE FROM tutor_live WHERE blocks IS NOT NULL")
         conn.execute(
             "INSERT INTO tutor_live (token, chat_id, exam, topic, context, created_at, "
-            "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "expires_at, blocks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (token, chat_id, exam, topic[:200], context[:14000], now.isoformat(),
-             (now + timedelta(hours=ROOM_HOURS)).isoformat()))
+             (now + timedelta(hours=ROOM_HOURS if blocks is None else DAY_HOURS)).isoformat(),
+             blocks))
     return f"{base}/lesson?t={token}"
 
 
@@ -159,6 +172,10 @@ async def turn(token: str, said: str) -> dict:
     live = room(token)
     if live is None:
         return {"error": "expired"}
+    if live["blocks"] is not None:                    # אזור הלמידה: השיחה שייכת לשלב ההסבר
+        live, session, st = _sync_step(live)
+        if not st or st["kind"] != "teach":
+            return {"error": "step"}
     history = json.loads(live["history"] or "[]")
     said = re.sub(r"\s+", " ", said or "").strip()[:MAX_TEXT]
     if not said and history:                          # הדף נטען מחדש: חוזרים למקום
@@ -261,12 +278,254 @@ async def open_room(chat_id: int, topic: str = "", exam: Optional[dict] = None,
     return ""
 
 
+# ================================================================ אזור הלמידה
+# יום לימודים שלם בדף אחד: המפגשים של היום (קורס אחרי קורס), ובכל מפגש השלבים
+# שלו — הסבר בשיחה חיה, תרגול בלחיצה, הפסקה. המקור היחיד למצב הוא המפגש עצמו
+# (tutor_plan_sessions), כך שאפשר לעצור כאן ולהמשיך בטלגרם ולהפך.
+
+DAY_RE = (r"^((אני רוצה |בואי |אפשר )?(להתחיל|נתחיל|מתחילים|התחילי|תתחילי|פתחי|תפתחי)\s+(לי\s+)?"
+          r"(את\s+)?)?(יום (ה)?לימודים|יום (ה)?לימוד|אזור (ה)?למידה|אזור (ה)?לימוד|"
+          r"כיתת (ה)?לימוד)(\s+(של היום|היום|עכשיו))?$")
+
+
+def _pick_next(live: dict) -> Optional[dict]:
+    """המפגש הבא של היום: קודם קורס שעוד לא נלמד היום, אחרת פשוט המפגש הבא."""
+    from app import tutor_sessions as ts
+    studied = json.loads(live.get("studied") or "[]")
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                       "ORDER BY day, slot")
+    return next((r for r in rows if r["exam"] not in studied), None) or ts.next_planned()
+
+
+def _sync_step(live: dict) -> tuple[dict, Optional[dict], Optional[dict]]:
+    """
+    המפגש הפעיל והשלב הנוכחי שלו. כשהשלב התחלף (כאן או בטלגרם) השיחה מתאפסת
+    והחומר של היחידה החדשה נטען. מחזיר (כיתה, מפגש, שלב).
+    """
+    from app import tutor_sessions as ts
+    session = ts.active_session()
+    if session is None:
+        return live, None, None
+    plan = ts.steps(session)
+    st = plan[min(session["step"], len(plan) - 1)]
+    key = f"{session['id']}:{session['step']}"
+    if live.get("step_key") != key:
+        topic, context = st["label"], ""
+        if st["kind"] == "teach":
+            unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (st.get("unit"),))
+            if unit:
+                topic, context = unit["title"], f"[{unit['title']}]\n{unit['content'][:12000]}"
+        tutor._exec(
+            "UPDATE tutor_live SET step_key = ?, history = '[]', turns = 0, done = 0, "
+            "board = NULL, quiz = NULL, topic = ?, context = ?, exam = ? WHERE token = ?",
+            (key, topic[:200], context[:14000], session["exam"], live["token"]))
+        live = tutor._one("SELECT * FROM tutor_live WHERE token = ?", (live["token"],))
+    return live, session, st
+
+
+def day_state(live: dict, summary: str = "") -> dict:
+    """מה הדף מציג עכשיו: סדר היום של המפגש, השלב הנוכחי ומה הלאה."""
+    from app import tutor_sessions as ts
+    live, session, st = _sync_step(live)
+    out = {"summary": summary, "blocks": live["blocks"] or 0}
+    if session is None:
+        nxt = _pick_next(live) if (live["blocks"] or 0) > 0 else None
+        if nxt is None:
+            return {**out, "finished": True}
+        gap = ts.settings()["gap"] if json.loads(live.get("studied") or "[]") else 0
+        return {**out, "between": True, "next": nxt["title"], "minutes": gap}
+    plan = ts.steps(session)
+    i = min(session["step"], len(plan) - 1)
+    return {**out, "title": session["title"], "kind": st["kind"], "label": st["label"],
+            "minutes": st["minutes"], "step": i,
+            "steps": [{"label": p["label"], "minutes": p["minutes"], "kind": p["kind"]}
+                      for p in plan]}
+
+
+async def day_next(live: dict) -> dict:
+    """'הלאה': השלב הבא; בסוף מפגש — סיכום, ואז המפגש הבא של היום."""
+    from app import tutor_sessions as ts
+    session = ts.active_session()
+    if session is None:
+        if (live["blocks"] or 0) <= 0:
+            return day_state(live)
+        nxt = _pick_next(live)
+        if nxt is not None:
+            ts.activate(nxt)
+        else:
+            tutor._exec("UPDATE tutor_live SET blocks = 0 WHERE token = ?", (live["token"],))
+        return day_state(room(live["token"]) or live)
+    if ts.advance(session) is not None:
+        return day_state(live)
+    return await _end_block(live, session, complete=True)
+
+
+async def _end_block(live: dict, session: dict, complete: bool) -> dict:
+    from app import tutor_sessions as ts
+    summary = await ts._finish(live["chat_id"], session, complete)
+    studied = json.loads(live.get("studied") or "[]") + [session["exam"]]
+    left = max(0, (live["blocks"] or 1) - 1) if complete else 0
+    tutor._exec("UPDATE tutor_live SET blocks = ?, studied = ? WHERE token = ?",
+                (left, json.dumps(studied), live["token"]))
+    return day_state(room(live["token"]) or live, summary)
+
+
+async def day_stop(live: dict) -> dict:
+    """'מספיק להיום': מה שלא הספקנו חוזר לתור."""
+    from app import tutor_sessions as ts
+    session = ts.active_session()
+    if session is None:
+        tutor._exec("UPDATE tutor_live SET blocks = 0 WHERE token = ?", (live["token"],))
+        return day_state(room(live["token"]) or live)
+    return await _end_block(live, session, complete=False)
+
+
+def _quiz_question(session: dict, st: dict, seen: list) -> Optional[dict]:
+    marks = ",".join("?" * len(seen)) or "-1"
+    if st["kind"] == "review":                        # חזרות שהגיע זמנן, בקורס של המפגש
+        return tutor._one(
+            "SELECT q.* FROM tutor_questions q JOIN tutor_reviews r ON r.question_id = q.id "
+            f"WHERE q.active = 1 AND q.exam = ? AND r.due <= ? AND q.id NOT IN ({marks}) "
+            "ORDER BY r.due LIMIT 1",
+            (session["exam"], tutor._today().isoformat(), *seen))
+    return tutor._one(                                # שאלות חדשות על היחידה של השלב
+        "SELECT q.* FROM tutor_questions q LEFT JOIN tutor_reviews r ON r.question_id = q.id "
+        f"WHERE q.active = 1 AND q.unit_id = ? AND r.question_id IS NULL AND q.id NOT IN ({marks}) "
+        "ORDER BY (q.kind != 'mcq'), q.id LIMIT 1", (st.get("unit"), *seen))
+
+
+def day_quiz(live: dict) -> dict:
+    """השאלה הבאה של שלב החימום או התרגול. {"none": True} = נגמרו."""
+    live, session, st = _sync_step(live)
+    if not st or st["kind"] not in ("review", "practice"):
+        return {"error": "step"}
+    quiz = json.loads(live.get("quiz") or "{}")
+    seen, asked = quiz.get("seen", []), quiz.get("asked", 0)
+    limit = QUIZ_REVIEW if st["kind"] == "review" else min(QUIZ_MAX, st.get("n") or QUIZ_MAX)
+    q = _quiz_question(session, st, seen) if asked < limit else None
+    if q is None:
+        return {"none": True, "asked": asked}
+    tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
+                (json.dumps({"seen": seen + [q["id"]], "asked": asked, "qid": q["id"]}),
+                 live["token"]))
+    unit = tutor._one("SELECT title FROM tutor_units WHERE id = ?", (q["unit_id"],)) or {}
+    return {"q": {"id": q["id"], "stem": q["stem"], "topic": q.get("topic") or unit.get("title")
+                  or "", "options": json.loads(q["options"]) if q["kind"] == "mcq" else None},
+            "n": asked + 1, "of": limit}
+
+
+async def _check_open(q: dict, answer: str) -> tuple[str, int]:
+    """בדיקת תשובה לשאלה פתוחה: מחוון כשיש, אחרת השוואה לפתרון. (משוב, ציון 0-5)."""
+    from app import tutor_rubric
+    result = await tutor_rubric.grade(q, answer)
+    if result:
+        return result["text"], result["grade"]
+    sol = await tutor._solution(q)
+    if not sol:
+        return "", -1
+    exam = tutor._one("SELECT name FROM tutor_exams WHERE code = ?", (q["exam"],)) or {}
+    verdict = await tutor._llm(tutor.CHECK_PROMPT.format(
+        exam=exam.get("name", ""), q=q["stem"], solution=sol, answer=answer),
+        max_tokens=3000) or ""
+    if not verdict:
+        return "", -1
+    return verdict, 5 if "ציון: נכון" in verdict else 3 if "ציון: חלקי" in verdict else 0
+
+
+async def day_answer(live: dict, qid, choice, text: str) -> dict:
+    """תשובה לשאלה שהוצגה. נרשמת כמו תשובה בטלגרם, והשאלה נכנסת למחזור החזרות."""
+    quiz = json.loads(live.get("quiz") or "{}")
+    if not quiz.get("qid") or str(quiz["qid"]) != str(qid):
+        return {"error": "stale"}
+    q = tutor._one("SELECT * FROM tutor_questions WHERE id = ?", (quiz["qid"],))
+    if q is None:
+        return {"error": "stale"}
+    if q["kind"] == "mcq":
+        n = len(json.loads(q["options"]))
+        if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice < n:
+            return {"error": "choice"}
+        right, feedback = choice == q["correct"], q.get("explanation") or ""
+        grade = 5 if right else 0
+    else:
+        answer = re.sub(r"[ \t]+", " ", text or "").strip()[:MAX_ANSWER]
+        if len(answer) < 2:
+            return {"error": "choice"}
+        feedback, grade = await _check_open(q, answer)
+        if grade < 0:
+            return {"error": "busy"}
+        right = grade >= 5
+        feedback += "\n\n(הבדיקה והפתרון הם של ניקול, לא הפתרון הרשמי.)"
+    days = tutor.record_attempt(q["id"], grade)
+    quiz.update(asked=quiz.get("asked", 0) + 1, qid=None)
+    tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
+                (json.dumps(quiz), live["token"]))
+    return {"right": right, "partial": grade == 3, "feedback": feedback,
+            "correct": q["correct"] if q["kind"] == "mcq" else None,
+            "back": tutor._when(days)}
+
+
+async def day_op(token: str, payload: dict) -> dict:
+    """נקודת הכניסה של הדף לכל פעולות אזור הלמידה."""
+    live = room(token)
+    if live is None or live["blocks"] is None:
+        return {"error": "expired"}
+    op = str(payload.get("op") or "state")
+    if op == "next":
+        return await day_next(live)
+    if op == "stop":
+        return await day_stop(live)
+    if op == "quiz":
+        return day_quiz(live)
+    if op == "answer":
+        return await day_answer(live, payload.get("id"), payload.get("choice"),
+                                str(payload.get("text") or ""))
+    return day_state(live)
+
+
+async def open_day(chat_id: int) -> str:
+    """'יום לימודים': שולח קישור לאזור הלמידה עם המפגשים של היום. "" = נשלחה הודעה."""
+    from app import tutor_sessions as ts
+    session = ts.active_session()
+    if session is None:
+        ts.rebuild()
+        session = ts.next_planned()
+        if session is None:
+            return "אין מפגש מתוכנן: או שאין עדיין חומר, או שעברת על הכול. 💪"
+    split = ts.settings()["split"]
+    link = create_room(chat_id, "יום לימודים", "-", session["exam"], blocks=split)
+    if not link:
+        return ("אי אפשר לפתוח את אזור הלמידה: לשרת לא מוגדרת כתובת ציבורית מאובטחת "
+                "(PUBLIC_URL שמתחיל ב-https).")
+    today = tutor._today().isoformat()
+    rows = ([session] if session["state"] == "active" else []) + tutor._rows(
+        "SELECT * FROM tutor_plan_sessions WHERE state = 'planned' ORDER BY day, slot")
+    lines, seen = [], set()
+    for r in rows:                                    # קורס אחד לכל חלק של היום
+        if r["exam"] in seen or len(lines) >= split:
+            continue
+        seen.add(r["exam"])
+        lines.append(f"• {r['title']} (כ-{r['minutes']} דק')")
+    early = "" if session["day"] == today else "\n(אין מפגש מתוכנן להיום, אז מקדימים את הבא בתור.)"
+    await tutor._tg("sendMessage", {
+        "chat_id": chat_id,
+        "text": ("🎓 אזור הלמידה מוכן. היום:\n" + "\n".join(lines) + early + "\n\n"
+                 "בכניסה: לוחצים 'מתחילים' ומאשרים מיקרופון. ההסברים בשיחה חיה עם לוח, "
+                 "התרגול בלחיצה, ו'הלאה' מעביר לשלב הבא. עדיף בכרום, ועם אוזניות.\n"
+                 f"הקישור אישי ותקף ל-{DAY_HOURS} שעות. אפשר לעצור באמצע ולהמשיך "
+                 "מאותו מקום, גם בטלגרם ('מתחילים')."),
+        "reply_markup": {"inline_keyboard": [[{"text": "🎓 כניסה לאזור הלמידה",
+                                               "url": link}]]}})
+    return ""
+
+
 LIVE_RE = (r"^(שיעור חי|כיתה חיה|שיעור זום|שיעור וידאו|שיעור בשיחה|"
            r"(בואי |אפשר )?(נעבור|לעבור) לשיעור חי|תפתחי (לי )?(שיעור חי|כיתה))\s*"
            r"(של|על|את|ב-?)?\s*")
 
 
 async def quick(chat_id: int, t: str) -> Optional[str]:
+    if re.search(DAY_RE, t):
+        return await open_day(chat_id)
     if not re.search(LIVE_RE, t):
         return None
     from app import tutor_teach
@@ -334,6 +593,20 @@ button:disabled{opacity:.45}
 #start h1{margin:0;font-size:1.5rem}#start p{margin:0;color:var(--dim);max-width:420px;line-height:1.6}
 #start button{font-size:1.1rem;padding:14px 34px}
 label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9rem}
+header button{padding:7px 11px;font-size:.88rem;white-space:nowrap}
+.dayonly{display:none}body.day .dayonly{display:inline-block}
+body.noboard #board{display:none}
+#agenda{display:none;background:var(--card);border-top:1px solid #2a3157;padding:8px 14px;max-height:42vh;overflow-y:auto}
+#agenda.open{display:block}
+#agenda ol{margin:6px 0;padding:0 18px 0 0;font-size:.9rem;line-height:1.7;color:var(--dim)}
+#agenda li.cur{color:var(--ink);font-weight:600}#agenda li.past{text-decoration:line-through;opacity:.6}
+#agenda .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.card{align-self:stretch;background:var(--card);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;line-height:1.55}
+.card .hd{color:var(--dim);font-size:.85rem}.card .stem{white-space:pre-wrap}
+.card .opt{text-align:right;background:#2a3157;padding:10px 12px}
+.card .opt.ok{background:#17603f}.card .opt.bad{background:#7a2a2a}
+.card .fb{white-space:pre-wrap;font-size:.95rem;color:#d7dbf5}
+.card .acts{display:flex;gap:8px;flex-wrap:wrap}
 @media (min-width:860px){main{flex-direction:row}#board{flex:1.5}#talk{flex:1}}
 </style></head><body>
 <div id="start">
@@ -344,7 +617,8 @@ label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9re
   <button class="main" id="go">מתחילים</button>
   <p id="startErr" style="color:var(--warn)"></p>
 </div>
-<header><b id="title">שיעור חי</b><span id="pill">מתחברת…</span></header>
+<header><button id="menu" class="dayonly" title="סדר היום">☰</button><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="next" class="dayonly">הלאה ◀</button></header>
+<div id="agenda"><div class="row"><b id="blockTitle"></b><button id="stop">⏸ מספיק להיום</button></div><ol id="steps"></ol></div>
 <main>
   <div id="board"><div class="empty">הלוח יתמלא כשניקול תתחיל להסביר</div><div id="cap"></div></div>
   <div id="talk"></div>
@@ -359,6 +633,9 @@ label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9re
 "use strict";
 const T = new URLSearchParams(location.search).get("t") || "";
 const TOPIC = __TOPIC__;
+const DAY = __DAY__;            // אזור הלמידה: יום לימודים שלם, שלב אחרי שלב
+let mode = "teach";             // teach | quiz | open | wait — מה השלב הנוכחי דורש
+let curQ = null, gen = 0;      // gen מתקדם בכל מעבר שלב: תשובה שהגיעה באיחור לשלב קודם נזנחת
 const $ = id => document.getElementById(id);
 const pill = $("pill"), talk = $("talk"), board = $("board"), cap = $("cap");
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -368,8 +645,9 @@ let barge = false;           // מקשיבים בזמן שניקול מדברת 
 const audioEl = new Audio(); // נגן אחד לכל השיעור: נפתח בלחיצה על "מתחילים", אחרת הדפדפן חוסם קול
 const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 
-$("topic").textContent = "הנושא: " + TOPIC;
+$("topic").textContent = DAY ? "כל המפגשים של היום במקום אחד: הסבר בשיחה חיה, תרגול והפסקות." : "הנושא: " + TOPIC;
 $("title").textContent = TOPIC;
+if (DAY) { document.body.classList.add("day"); document.querySelector("#start h1").textContent = "🎓 אזור הלמידה"; }
 
 function setState(s, label) {
   state = s;
@@ -378,8 +656,11 @@ function setState(s, label) {
                               thinking: "חושבת…", done: "השיעור הסתיים"}[s];
   $("mic").textContent = s === "listening" ? "⏹ סיימתי לדבר" : "🎙 דבר";
   $("mic").classList.toggle("rec", s === "listening");
-  $("mic").disabled = s === "thinking" || s === "done";
-  $("send").disabled = s === "thinking" || s === "done";
+  $("mic").disabled = s === "thinking" || s === "done" || mode !== "teach";
+  $("cut").disabled = mode !== "teach";
+  $("send").disabled = s === "thinking" || s === "done" || mode === "quiz" || mode === "wait";
+  $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
+  document.body.classList.toggle("noboard", mode !== "teach");   // בתרגול ובהפסקה הלוח מפנה מקום
 }
 function bubble(cls, text) {
   const d = document.createElement("div");
@@ -402,21 +683,147 @@ async function api(path, body, raw) {
 }
 const ERR = {expired: "הקישור פג תוקף. בקש מניקול בטלגרם 'שיעור חי' כדי לקבל קישור חדש.",
              done: "השיעור הזה הסתיים.", limit: "הגענו לאורך המרבי של שיעור אחד.",
-             busy: "המודל עמוס כרגע. נסה שוב בעוד רגע."};
+             busy: "המודל עמוס כרגע. נסה שוב בעוד רגע.",
+             step: "השלב התחלף. טוענת מחדש…", stale: "השאלה הזאת כבר לא פעילה.",
+             choice: "לא קיבלתי תשובה. נסה שוב."};
+
+// ---- אזור הלמידה: סדר היום, מעבר בין שלבים, תרגול
+async function day(op, extra) {
+  try { return await (await api("lesson/day", Object.assign({t: T, op}, extra || {}))).json(); }
+  catch (e) { return {error: "net"}; }
+}
+function card(head) {
+  const c = document.createElement("div"); c.className = "card";
+  if (head) { const h = document.createElement("div"); h.className = "hd"; h.textContent = head; c.appendChild(h); }
+  talk.appendChild(c); talk.scrollTop = talk.scrollHeight; return c;
+}
+function add(parent, tag, cls, text) {
+  const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text;
+  parent.appendChild(e); talk.scrollTop = talk.scrollHeight; return e;
+}
+function action(parent, label, fn, main) {
+  const b = add(parent, "button", main ? "main" : "", label);
+  b.onclick = () => { parent.querySelectorAll("button").forEach(x => x.disabled = true); fn(); };
+  return b;
+}
+function renderAgenda(j) {
+  $("blockTitle").textContent = j.title || "";
+  const ol = $("steps"); ol.textContent = "";
+  (j.steps || []).forEach((st, i) => {
+    const li = document.createElement("li");
+    li.textContent = st.label + " (" + st.minutes + " דק')";
+    li.className = i < j.step ? "past" : i === j.step ? "cur" : "";
+    ol.appendChild(li);
+  });
+}
+function loadStep(j) {
+  stopListening(); stopSpeaking(); curQ = null; gen++;
+  if (j.error) {
+    mode = "wait"; bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
+    setState(j.error === "expired" ? "done" : "idle");
+    if (j.error !== "expired") action(card(), "לנסות שוב", async () => loadStep(await day("state")), true);
+    return;
+  }
+  renderAgenda(j);
+  if (j.summary) bubble("t", j.summary);
+  if (j.finished) {
+    mode = "wait"; $("title").textContent = "יום הלימודים הסתיים"; $("next").disabled = true;
+    setState("done", "סיימנו להיום"); bubble("note", "אפשר לסגור את הדף. הסיכום נשלח גם לטלגרם."); return;
+  }
+  $("next").disabled = false;
+  if (j.between) {
+    mode = "wait"; $("title").textContent = "הבא: " + j.next; setState("idle", j.minutes ? "הפסקה" : "מוכנה");
+    const c = card(j.minutes ? "☕ הפסקה של " + j.minutes + " דקות" : "המפגש הבא");
+    add(c, "div", "stem", j.next);
+    action(c, j.minutes ? "חזרתי, ממשיכים ◀" : "מתחילים ▶", goNext, true); return;
+  }
+  $("title").textContent = j.label;
+  bubble("note", "שלב " + (j.step + 1) + " מתוך " + j.steps.length + " · " + j.label);
+  if (j.kind === "teach") { mode = "teach"; setState("idle"); sendTurn(""); return; }
+  if (j.kind === "review" || j.kind === "practice") { mode = "quiz"; nextQuestion(); return; }
+  mode = "wait";
+  setState("idle", j.kind === "break" ? "הפסקה" : "מוכנה");
+  const c = card(j.kind === "break" ? "☕ " + j.label : j.label);
+  if (j.kind === "cards") add(c, "div", "stem", "הכרטיסיות נמצאות בטלגרם: כותבים לניקול 'כרטיסיות'. אפשר גם לדלג ולעשות אותן אחר כך.");
+  if (j.kind === "summary") add(c, "div", "stem", "זה סוף המפגש. בלחיצה הוא ייסגר, היחידות יסומנו כנלמדו ותקבל סיכום.");
+  action(c, j.kind === "break" ? "חזרתי, ממשיכים ◀" : j.kind === "summary" ? "🏁 סיום המפגש" : "הלאה ◀", goNext, true);
+}
+async function goNext() { $("next").disabled = true; setState("thinking", "רגע…"); loadStep(await day("next")); }
+async function nextQuestion() {
+  mode = "quiz"; setState("thinking", "מביאה שאלה…");
+  const j = await day("quiz");
+  if (j.error) { loadStep(j.error === "step" ? await day("state") : j); return; }
+  if (j.none) {
+    mode = "wait"; setState("idle", "מוכנה");
+    const c = card(j.asked ? "סיימת את שאלות השלב" : "אין שאלות שמחכות לשלב הזה");
+    action(c, "לשלב הבא ◀", goNext, true); return;
+  }
+  const q = j.q; curQ = q;
+  const c = card("שאלה " + j.n + " מתוך עד " + j.of + (q.topic ? " · " + q.topic : ""));
+  add(c, "div", "stem", q.stem);
+  q.card = c;
+  if (q.options) {
+    mode = "quiz"; setState("idle", "תרגול");
+    q.buttons = q.options.map((o, i) => {
+      const b = add(c, "button", "opt", "אבגדהו"[i] + ". " + o);
+      b.onclick = () => answer({choice: i}); return b;
+    });
+  } else {
+    mode = "open"; setState("idle", "שאלה פתוחה");
+    add(c, "div", "hd", "כתוב את התשובה למטה ושלח. אפשר גם לדלג.");
+    q.skip = action(c, "דלג על השאלה", nextQuestion);
+  }
+}
+async function answer(body) {
+  const q = curQ; if (!q) return;
+  curQ = null;
+  (q.buttons || []).forEach(b => b.disabled = true); if (q.skip) q.skip.disabled = true;
+  if (body.text) bubble("s", body.text);
+  const was = mode; mode = "wait"; setState("thinking", "בודקת…");
+  const j = await day("answer", Object.assign({id: q.id}, body));
+  if (j.error) {
+    bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
+    if (j.error === "stale") { nextQuestion(); return; }
+    curQ = q; mode = was; (q.buttons || []).forEach(b => b.disabled = false); if (q.skip) q.skip.disabled = false;
+    setState("idle"); return;
+  }
+  if (q.buttons) {
+    q.buttons[j.correct]?.classList.add("ok");
+    if (!j.right) q.buttons[body.choice]?.classList.add("bad");
+  }
+  const c = card(j.right ? "✅ נכון" : j.partial ? "🟡 חלקי" : "❌ לא נכון");
+  if (j.feedback) add(c, "div", "fb", j.feedback);
+  add(c, "div", "hd", "🔁 השאלה תחזור " + j.back + ".");
+  const acts = add(c, "div", "acts");
+  action(acts, "שאלה נוספת", nextQuestion, true);
+  action(acts, "לשלב הבא ◀", goNext);
+  setState("idle", "תרגול");
+}
+$("menu").onclick = () => $("agenda").classList.toggle("open");
+$("next").onclick = () => { if (state !== "thinking") goNext(); };
+$("stop").onclick = async () => { $("agenda").classList.remove("open"); setState("thinking", "סוגרת…"); loadStep(await day("stop")); };
 
 async function sendTurn(text) {
   stopListening(); stopSpeaking();
   if (text) bubble("s", text);
   setState("thinking");
+  const g = gen;
   let j;
   try { j = await (await api("lesson/turn", {t: T, text: text || ""})).json(); }
-  catch (e) { bubble("note", "החיבור נכשל. נסה שוב."); setState("idle"); return; }
+  catch (e) { if (g === gen) { bubble("note", "החיבור נכשל. נסה שוב."); setState("idle"); } return; }
+  if (g !== gen) return;
   if (j.error) {
+    if (DAY && (j.error === "step" || j.error === "done")) { loadStep(await day("state")); return; }
     bubble("note", ERR[j.error] || "משהו השתבש.");
     setState(j.error === "busy" ? "idle" : "done"); return;
   }
   bubble("t", j.text); showVisual(j.visual);
   await speak(j.parts || [j.text]);
+  if (g !== gen) return;                             // בינתיים עברנו שלב
+  if (j.done && DAY) {
+    stopListening(); mode = "wait"; setState("idle", "ההסבר הסתיים");
+    action(card("סיימנו את ההסבר"), "לשלב הבא ◀", goNext, true); return;
+  }
   if (j.done) { stopListening(); setState("done"); bubble("note", "סיימנו. אפשר לסגור את הדף ולחזור לטלגרם."); return; }
   if (state !== "speaking" && state !== "idle") return;   // נקטעה: כבר מקשיבים או חושבים
   barge = false;
@@ -540,6 +947,8 @@ $("mic").onclick = () => {
 $("cut").onclick = () => { stopSpeaking(); startListening(); };
 function sendTyped() {
   const v = $("txt").value.trim(); if (!v || state === "thinking" || state === "done") return;
+  if (mode === "open") { $("txt").value = ""; answer({text: v}); return; }
+  if (mode !== "teach") return;
   $("txt").value = ""; sendTurn(v);
 }
 $("send").onclick = sendTyped;
@@ -550,6 +959,7 @@ $("go").onclick = async () => {
     $("startErr").textContent = "הדפדפן הזה לא תומך במיקרופון. אפשר להקליד.";
   $("start").style.display = "none";
   audioEl.src = SILENCE; audioEl.play().catch(() => {});      // פותח את הקול בתוך הלחיצה
+  if (DAY) { loadStep(await day("state")); return; }
   sendTurn("");
 };
 setState("idle");
@@ -560,5 +970,6 @@ def page(token: str) -> Optional[str]:
     live = room(token)
     if live is None:
         return None
-    return PAGE.replace("__TOPIC__", json.dumps(live["topic"], ensure_ascii=False)
-                        .replace("</", "<\\/"))
+    return (PAGE.replace("__TOPIC__", json.dumps(live["topic"], ensure_ascii=False)
+                         .replace("</", "<\\/"))
+            .replace("__DAY__", "true" if live["blocks"] is not None else "false"))
