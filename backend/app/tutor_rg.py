@@ -56,6 +56,8 @@ FILL_PER_DAY = int(os.getenv("RG_FILL_PER_DAY", 30))          # יחידות ב�
 FILL_PER_RUN = int(os.getenv("RG_FILL_PER_RUN", 5))
 FILL_GAP = float(os.getenv("RG_FILL_GAP_SEC", 15))
 QUOTA_RESET_HOUR = int(os.getenv("RG_QUOTA_RESET_HOUR", 10))  # מתי המכסה היומית מתחדשת
+# בחבילה בתשלום אין מכסה יומית, אז אין מה לשמור לשיעור: RG_RESERVE_FOR_LESSON=0
+RESERVE_FOR_LESSON = os.getenv("RG_RESERVE_FOR_LESSON", "1") != "0"
 COURSES = dict(
     pair.split("=", 1) for pair in os.getenv(
         "RG_COURSES",
@@ -503,6 +505,8 @@ def reserve_until() -> Optional[datetime]:
     ביום לימוד, מהרגע שהמכסה היומית מתחדשת ועד סוף המפגש, הקליטה לא רצה:
     אחרת היא שורפת את המכסה לפני השיעור, וניקול נשארת בלי מודל ללמד.
     """
+    if not RESERVE_FOR_LESSON:
+        return None
     from app import tutor_sessions
     try:
         s = tutor_sessions.settings()
