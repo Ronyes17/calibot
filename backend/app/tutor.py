@@ -1662,6 +1662,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         return moved
     from app import tutor_sessions, tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
+    from app import tutor_order                       # מה נלמד ובאיזה סדר
+    ordered = await tutor_order.quick(chat_id, t)
+    if ordered is not None:
+        return ordered
     # בקשות על המפגשים עצמם (לראות את התוכנית, לשנות ימים ושעות) קודמות לכל
     # השאר — כולל שיעור שפתוח כרגע, שאחרת היה בולע אותן כתשובה.
     reply = (await tutor_sessions.quick(chat_id, t)
