@@ -356,3 +356,20 @@ def test_live_lesson_teaches_before_it_asks_and_speech_parts_are_long(fresh, mon
     assert len(parts[0]) <= tutor_live.FIRST_PART                    # הקול מתחיל מהר
     assert all(250 < len(p) <= tutor_live.PART for p in parts[1:-1])   # מעט תפרים
     assert all(len(p) <= tutor_live.MAX_SPEAK for p in parts)
+
+
+def test_reload_shows_the_whole_lesson_and_restart_begins_again(fresh, monkeypatch):
+    prompts = script(monkeypatch, ["פתיחה והסבר ראשון. מה דעתך?", "הסבר שני וסיכום. [סוף]",
+                                   "מתחילים שוב מההתחלה. מה דעתך?"])
+    token = tutor_live.create_room(1, "ביקוש", "חומר", "economics").split("t=")[1]
+    c = fresh["client"]
+    c.post("/lesson/turn", json={"t": token, "text": ""})
+    assert c.post("/lesson/turn", json={"t": token, "text": "הבנתי"}).json()["done"]
+    back = c.post("/lesson/turn", json={"t": token, "text": ""}).json()   # הדף נטען מחדש
+    assert back["resumed"] and back["done"] and len(prompts) == 2
+    assert [h["r"] for h in back["history"]] == ["t", "s", "t"]
+    assert back["history"][0]["x"].startswith("פתיחה") and back["history"][0]["parts"]
+    again = c.post("/lesson/turn", json={"t": token, "text": "", "restart": True}).json()
+    assert again["text"].startswith("מתחילים שוב") and not again["done"]
+    assert "הבנתי" not in prompts[2]                                 # השיחה הקודמת לא נגררת
+    assert "🔊 לשמוע שוב" in tutor_live.PAGE and "להסביר שוב מההתחלה" in tutor_live.PAGE

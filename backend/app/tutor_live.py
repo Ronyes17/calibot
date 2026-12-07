@@ -180,9 +180,10 @@ def sentences(text: str) -> list[str]:
     return parts + ([current] if current else [])
 
 
-async def turn(token: str, said: str) -> dict:
+async def turn(token: str, said: str, restart: bool = False) -> dict:
     """
-    תור אחד בשיעור. said ריק = פתיחת השיעור (או חזרה לדף באמצע).
+    תור אחד בשיעור. said ריק = פתיחת השיעור (או חזרה לדף באמצע, ואז חוזרת
+    כל השיחה עד כה). restart = להתחיל את ההסבר מההתחלה.
     מחזיר {"text", "parts", "visual", "done"} או {"error": ...}.
     """
     from app import tutor_teach
@@ -193,6 +194,11 @@ async def turn(token: str, said: str) -> dict:
         live, session, st = _sync_step(live)
         if not st or st["kind"] != "teach":
             return {"error": "step"}
+    if restart:
+        tutor._exec("UPDATE tutor_live SET history = '[]', done = 0, board = NULL "
+                    "WHERE token = ?", (token,))      # turns נשאר: התקרה חלה על כל החדר
+        live = {**live, "history": "[]", "done": 0, "board": None}
+        said = ""
     history = json.loads(live["history"] or "[]")
     said = re.sub(r"\s+", " ", said or "").strip()[:MAX_TEXT]
     if not said and history:                          # הדף נטען מחדש: חוזרים למקום
@@ -201,7 +207,11 @@ async def turn(token: str, said: str) -> dict:
         if board and board["id"] not in _visuals:
             board = None                              # השרת הופעל מחדש: התמונה כבר לא שמורה
         return {"text": last["x"] if last else "", "parts": sentences(last["x"]) if last else [],
-                "visual": board, "done": bool(live["done"]), "resumed": True}
+                "visual": board, "done": bool(live["done"]), "resumed": True,
+                # כל השיחה, כדי שהדף יציג את ההסבר מתחילתו ולא רק את המשפט האחרון
+                "history": [{"r": h["r"], "x": h["x"],
+                             "parts": sentences(h["x"]) if h["r"] == "t" else None}
+                            for h in history]}
     if live["done"]:
         return {"error": "done"}
     if live["turns"] >= MAX_TURNS:
@@ -614,6 +624,7 @@ button:disabled{opacity:.45}
 #start button{font-size:1.1rem;padding:14px 34px}
 label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9rem}
 header button{padding:7px 11px;font-size:.88rem;white-space:nowrap}
+.m .again{display:block;margin-top:8px;padding:5px 10px;font-size:.82rem;background:#2a3157;color:var(--dim)}
 .dayonly{display:none}body.day .dayonly{display:inline-block}
 body.noboard #board{display:none}
 #agenda{display:none;background:var(--card);border-top:1px solid #2a3157;padding:8px 14px;max-height:42vh;overflow-y:auto}
@@ -637,7 +648,7 @@ body.noboard #board{display:none}
   <button class="main" id="go">מתחילים</button>
   <p id="startErr" style="color:var(--warn)"></p>
 </div>
-<header><button id="menu" class="dayonly" title="סדר היום">☰</button><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="next" class="dayonly">הלאה ◀</button></header>
+<header><button id="menu" class="dayonly" title="סדר היום">☰</button><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
 <div id="agenda"><div class="row"><b id="blockTitle"></b><button id="stop">⏸ מספיק להיום</button></div><ol id="steps"></ol></div>
 <main>
   <div id="board"><div class="empty">הלוח יתמלא כשניקול תתחיל להסביר</div><div id="cap"></div></div>
@@ -655,6 +666,7 @@ const T = new URLSearchParams(location.search).get("t") || "";
 const TOPIC = __TOPIC__;
 const DAY = __DAY__;            // אזור הלמידה: יום לימודים שלם, שלב אחרי שלב
 let mode = "teach";             // teach | quiz | open | wait — מה השלב הנוכחי דורש
+let teachDone = false;          // ההסבר של השלב הסתיים (אפשר עוד לשמוע שוב או להתחיל מחדש)
 let curQ = null, gen = 0;      // gen מתקדם בכל מעבר שלב: תשובה שהגיעה באיחור לשלב קודם נזנחת
 const $ = id => document.getElementById(id);
 const pill = $("pill"), talk = $("talk"), board = $("board"), cap = $("cap");
@@ -682,10 +694,29 @@ function setState(s, label) {
   $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
   document.body.classList.toggle("noboard", mode !== "teach");   // בתרגול ובהפסקה הלוח מפנה מקום
 }
-function bubble(cls, text) {
+function bubble(cls, text, parts) {
   const d = document.createElement("div");
   d.className = "m " + cls; d.textContent = text;
+  if (cls === "t" && parts && parts.length) {        // כל הסבר אפשר לשמוע שוב
+    const b = document.createElement("button");
+    b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts);
+    d.appendChild(b);
+  }
   talk.appendChild(d); talk.scrollTop = talk.scrollHeight; return d;
+}
+async function replay(parts) {
+  if (state === "thinking") return;
+  const prev = state, label = pill.textContent;
+  stopListening(); stopSpeaking();
+  await speak(parts);
+  if (state === "idle" && (prev === "done" || mode !== "teach")) setState(prev === "done" ? "done" : "idle", label);
+}
+async function restart() {
+  if (state === "thinking" || (DAY && mode !== "teach" && !teachDone)) return;
+  stopListening(); stopSpeaking(); gen++;
+  talk.textContent = ""; teachDone = false; mode = "teach";
+  bubble("note", "מתחילים את ההסבר מההתחלה");
+  sendTurn("", true);
 }
 function showVisual(v) {
   if (!v) return;
@@ -737,7 +768,7 @@ function renderAgenda(j) {
   });
 }
 function loadStep(j) {
-  stopListening(); stopSpeaking(); curQ = null; gen++;
+  stopListening(); stopSpeaking(); curQ = null; gen++; teachDone = false;
   if (j.error) {
     mode = "wait"; bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
     setState(j.error === "expired" ? "done" : "idle");
@@ -819,17 +850,18 @@ async function answer(body) {
   action(acts, "לשלב הבא ◀", goNext);
   setState("idle", "תרגול");
 }
+$("again").onclick = restart;
 $("menu").onclick = () => $("agenda").classList.toggle("open");
 $("next").onclick = () => { if (state !== "thinking") goNext(); };
 $("stop").onclick = async () => { $("agenda").classList.remove("open"); setState("thinking", "סוגרת…"); loadStep(await day("stop")); };
 
-async function sendTurn(text) {
+async function sendTurn(text, again) {
   stopListening(); stopSpeaking();
   if (text) bubble("s", text);
   setState("thinking");
   const g = gen;
   let j;
-  try { j = await (await api("lesson/turn", {t: T, text: text || ""})).json(); }
+  try { j = await (await api("lesson/turn", {t: T, text: text || "", restart: !!again})).json(); }
   catch (e) { if (g === gen) { bubble("note", "החיבור נכשל. נסה שוב."); setState("idle"); } return; }
   if (g !== gen) return;
   if (j.error) {
@@ -837,14 +869,26 @@ async function sendTurn(text) {
     bubble("note", ERR[j.error] || "משהו השתבש.");
     setState(j.error === "busy" ? "idle" : "done"); return;
   }
-  bubble("t", j.text); showVisual(j.visual);
-  await speak(j.parts || [j.text]);
+  if (j.resumed && j.history) {                      // חזרה לדף: כל השיחה, ולא רק הסוף
+    j.history.slice(0, -1).forEach(h => bubble(h.r === "t" ? "t" : "s", h.x, h.parts));
+    bubble("t", j.text, j.parts); showVisual(j.visual);
+    if (!j.done) await speak(j.parts || [j.text]);   // שיעור שהסתיים לא מוקרא שוב מהסוף
+  } else {
+    bubble("t", j.text, j.parts); showVisual(j.visual);
+    await speak(j.parts || [j.text]);
+  }
   if (g !== gen) return;                             // בינתיים עברנו שלב
   if (j.done && DAY) {
-    stopListening(); mode = "wait"; setState("idle", "ההסבר הסתיים");
-    action(card("סיימנו את ההסבר"), "לשלב הבא ◀", goNext, true); return;
+    stopListening(); mode = "wait"; teachDone = true; setState("idle", "ההסבר הסתיים");
+    const c = card("סיימנו את ההסבר");
+    action(c, "לשלב הבא ◀", goNext, true);
+    action(c, "↺ להסביר שוב מההתחלה", restart); return;
   }
-  if (j.done) { stopListening(); setState("done"); bubble("note", "סיימנו. אפשר לסגור את הדף ולחזור לטלגרם."); return; }
+  if (j.done) {
+    stopListening(); setState("done"); bubble("note", "סיימנו. אפשר לסגור את הדף ולחזור לטלגרם.");
+    const c = card(); const b = add(c, "button", "", "↺ להסביר שוב מההתחלה");
+    b.onclick = () => { c.remove(); state = "idle"; restart(); }; return;
+  }
   if (state !== "speaking" && state !== "idle") return;   // נקטעה: כבר מקשיבים או חושבים
   barge = false;
   if (rec) setState("listening"); else startListening();
