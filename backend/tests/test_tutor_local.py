@@ -304,3 +304,20 @@ def test_quota_is_reserved_for_the_lesson_on_study_days(monkeypatch):
     tutor_rg._pause(22 * 3600)
     assert f"{tutor_rg.pause_until():%d %H}" == "09 10"
     assert tutor_rg.pause_reason() == "המכסה היומית של שירות התמלול נגמרה"
+
+
+def test_missing_groq_key_is_reported_and_pause_can_be_cleared(monkeypatch):
+    from app import vision
+    monkeypatch.setattr(tutor_rg, "MODE", "local")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert "מפתח Groq חסר בשרת" in tutor_rg.status_text()
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_x")
+    assert "Groq" not in tutor_rg.status_text()
+
+    monkeypatch.setattr(vision, "quota_until", 0.0)
+    vision._note_quota(QUOTA_BODY)
+    tutor_rg._pause(vision.quota_blocked())
+    assert tutor_rg.pause_until() and "⏸ מושהית" in tutor_rg.status_text()
+    out = run(tutor.quick(1, "שחררי את ההשהיה"))
+    assert out.startswith("שחררתי את ההשהיה") and "⏸" not in out
+    assert tutor_rg.pause_until() is None and vision.quota_blocked() == 0

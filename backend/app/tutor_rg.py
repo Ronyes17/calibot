@@ -596,6 +596,18 @@ async def fill_questions() -> str:
     return f"נכתבו שאלות ל-{done} יחידות ({used + done}/{FILL_PER_DAY} היום)"
 
 
+def services_problem() -> str:
+    """
+    בעיית הגדרה שגורמת לקליטה לרוץ רק על הגיבוי. כשמפתח Groq חסר, כל התמלול
+    וכל השאלות נופלים על Gemini החינמי, והמכסה היומית נגמרת אחרי עשרות
+    סרטונים במקום מאות.
+    """
+    if not os.getenv("GROQ_API_KEY"):
+        return ("מפתח Groq חסר בשרת (GROQ_API_KEY בקובץ ‎.env). בלי המפתח הכול רץ על "
+                "הגיבוי החינמי, והמכסה היומית נגמרת מהר.")
+    return ""
+
+
 def queued() -> int:
     return tutor._one("SELECT COUNT(*) AS n FROM tutor_rg_items "
                       "WHERE state = 'processing'")["n"]
@@ -813,6 +825,9 @@ def status_text() -> str:
         lines.append(f"רצה מהמחשב שלך, בשעות {LOCAL_HOURS}")
         if local_command()["run"]:
             lines.append("ביקשת קליטה עכשיו — המחשב קולט ברצף (אם הוא דלוק)")
+        problem = services_problem()
+        if problem:
+            lines.append("⚠️ " + problem)
         working = queued()
         paused = pause_until()
         if paused:
@@ -857,6 +872,17 @@ def status_text() -> str:
 
 async def study_source(action: str = "status") -> str:
     """מצב קליטת השיעורים מהאתר, השהיה, חידוש."""
+    if action == "clear_pause":
+        # אחרי שהבעיה נפתרה (מפתח שחזר, חיוב שהופעל) אין סיבה לחכות עד מחר
+        global _pause_notified
+        kv_set("rg_quota_until", None)
+        _pause_notified = ""
+        try:
+            from app import vision
+            vision.quota_until = 0.0
+        except Exception:
+            pass
+        return "שחררתי את ההשהיה. " + status_text()
     if MODE == "local" and action in ("run_now", "resume"):
         # השרת חסום מול האתר; מבקשים מהמחשב הביתי להתחיל. הוא בודק כל שתי דקות.
         kv_set("rg_local_request", tutor._now().isoformat())
