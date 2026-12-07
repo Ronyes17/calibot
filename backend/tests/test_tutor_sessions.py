@@ -278,9 +278,11 @@ def test_reminder_before_the_session(fresh):
     fresh["clock"]["now"] = datetime(2026, 12, 6, 17, 50, tzinfo=tutor.TZ)
     assert run(ts.tick(send)) == "נשלחה התראה"
     assert "מפגש לימוד ב-18:00" in got[0][0]
-    assert got[0][1]["inline_keyboard"][0][0]["callback_data"].startswith("tp:s:")
+    keys = got[0][1]["inline_keyboard"]
+    assert keys[0][0]["callback_data"].startswith("tp:d:")           # אזור הלמידה
+    assert keys[1][0]["callback_data"].startswith("tp:s:")
     assert run(ts.tick(send)) == "אין התראה" and len(got) == 1
-    run(press(got[0][1]["inline_keyboard"][0][0]["callback_data"]))
+    run(press(keys[1][0]["callback_data"]))
     assert ts.active_session() is not None
 
 
@@ -353,3 +355,67 @@ def test_schedule_change_wins_over_an_open_lesson(fresh):
     out = run(tutor.quick(1, "אני רוצה לשנות את אורך השיעור לשעה וחצי ואת התדירות לשלוש פעמים בשבוע"))
     assert out.startswith("עודכן: ימי ראשון ורביעי, 18:00–19:30")
     assert "לגבי 3 מפגשים בשבוע: באילו ימים?" in out and "🗓 מפגשי הלימוד" in out
+
+
+# ---------------------------------------------------------------- יום מחולק בין קורסים
+
+def split_day():
+    course(n_units=6, exam="economics")
+    course(n_units=6, exam="accounting")
+    course(n_units=3, exam="finance")
+    reply = ts.set_schedule("כל יום לימוד יארך 4 שעות מ-16:00, שעתיים כלכלה ושעתיים חשבונאות")
+    assert reply.startswith("עודכן")
+    return reply
+
+
+def test_a_study_day_split_between_two_courses(fresh):
+    reply = split_day()
+    s = ts.settings()
+    assert s["split"] == 2 and f"{s['start']:%H:%M}-{s['end']:%H:%M}" == "16:00-20:00"
+    assert s["block"] == 112 and s["inner"] == 0 and "2 קורסים בכל יום" in reply
+    run(ts.refresh())
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                       "ORDER BY day, slot")
+    first = [r for r in rows if r["day"] == rows[0]["day"]]
+    assert [(r["slot"], r["exam"]) for r in first] == [(0, "economics"), (1, "accounting")]
+    assert ts.slot_window(datetime(2026, 12, 6).date(), 1)[0].strftime("%H:%M") == "18:07"
+    # כשכלכלה נגמרת, חשבונאות עולה לחלק הראשון ומימון נכנס לשני; בסוף קורס אחד ממלא את היום
+    order = {}
+    for r in rows:
+        order.setdefault(r["day"], []).append(r["exam"])
+    days = list(order.values())
+    assert days[0] == ["economics", "accounting"]
+    assert ["accounting", "finance"] in days or ["finance", "finance"] in days
+    assert all(len(d) <= 2 for d in days)
+    assert not any(st["kind"] == "break" for st in ts.steps(first[0]))   # ההפסקה בין הקורסים
+    text = ts.plan_text()
+    assert "16:00 ·" in text and "18:07 ·" in text
+    events = sorted(e["start"]["dateTime"] for e in fresh["cal"].events.values())
+    assert events[0][11:16] == "16:00" and events[1][11:16] == "18:07" and len(events) == 8
+
+
+def test_split_day_free_wording_and_back_to_one_course(fresh):
+    course()
+    assert ts.is_schedule_request("כל יום לימוד יארך 4 שעות שעתיים כלכלה ושעתיים חשבונאות")
+    assert not ts.is_schedule_request("כמה זמן לוקח ללמוד חשבונאות")
+    assert ts._split_request("שני קורסים בכל מפגש") == 2
+    assert ts._split_request("ימי לימוד ראשון ורביעי") is None
+    ts.set_schedule("ימי לימוד ראשון ורביעי 16:00-20:00, שני קורסים בכל יום")
+    assert ts.settings()["split"] == 2 and ts.settings()["days"] == [6, 2]   # "שני" אינו יום
+    assert "קצר מדי" in ts.set_schedule("מפגש של שעה וחצי, שני קורסים בכל יום") \
+        or ts.settings()["split"] == 2
+    ts.set_schedule("קורס אחד בכל מפגש")
+    assert ts.settings()["split"] == 1 and ts.settings()["inner"] == 15
+
+
+def test_after_the_first_course_the_second_one_is_next_today(fresh):
+    split_day()
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 16, 0, tzinfo=tutor.TZ)
+    run(ts.start_session(1))
+    session = ts.active_session()
+    assert session["exam"] == "economics" and session["slot"] == 0
+    fresh["sent"].clear()
+    text = run(ts._finish(1, session, complete=True))
+    assert "הפסקה של 15 דקות" in text and "חשבונאות" in text
+    nxt = ts.next_planned()
+    assert nxt["day"] == "2026-12-06" and nxt["exam"] == "accounting" and nxt["slot"] == 1

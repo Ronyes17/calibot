@@ -29,7 +29,9 @@ logger = logging.getLogger(__name__)
 
 DAY_NAMES = {"ראשון": 6, "שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5}
 DAY_LABEL = {v: k for k, v in DAY_NAMES.items()}
-DEFAULTS = {"days": "6,2", "start": "18:00", "end": "20:30", "break": "15"}
+DEFAULTS = {"days": "6,2", "start": "18:00", "end": "20:30", "break": "15", "split": "1"}
+MAX_SPLIT = 3                   # כמה קורסים לכל היותר ביום לימוד אחד
+MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפחות שעה
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 10                 # כרטיסיות וסיכום
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
@@ -53,6 +55,8 @@ CREATE TABLE IF NOT EXISTS tutor_plan_done (unit_id INTEGER PRIMARY KEY, at TEXT
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
+    # slot = החלק ביום הלימוד (0 = הראשון), כשיום מחולק בין כמה קורסים
+    tutor.add_columns("tutor_plan_sessions", {"slot": "INTEGER NOT NULL DEFAULT 0"})
 
 
 # ================================================================ הגדרות
@@ -67,15 +71,51 @@ def settings() -> dict:
     start, end = (time.fromisoformat(_kv(k)) for k in ("start", "end"))
     span = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
     pause = int(_kv("break"))
-    return {"days": days, "start": start, "end": end, "break": pause,
-            "net": max(30, span - pause - WARMUP_MIN - WRAPUP_MIN)}
+    split = max(1, min(MAX_SPLIT, int(_kv("split")) if _kv("split").isdigit() else 1))
+    while split > 1 and (span - pause * (split - 1)) // split < MIN_BLOCK:
+        split -= 1                                    # היום קצר מדי לכל כך הרבה קורסים
+    # יום מחולק: ההפסקה היא בין קורס לקורס, ולא באמצע מפגש
+    gap = pause if split > 1 else 0
+    block = (span - gap * (split - 1)) // split
+    inner = pause if split == 1 else 0
+    return {"days": days, "start": start, "end": end, "break": pause, "split": split,
+            "block": block, "gap": gap, "inner": inner,
+            "net": max(30, block - inner - WARMUP_MIN - WRAPUP_MIN)}
+
+
+def slot_window(day: date, slot: int) -> tuple[datetime, datetime]:
+    """מתי החלק הזה של יום הלימוד מתחיל ונגמר."""
+    s = settings()
+    slot = max(0, min(slot or 0, s["split"] - 1))
+    start = datetime.combine(day, s["start"]) + timedelta(minutes=slot * (s["block"] + s["gap"]))
+    return start, start + timedelta(minutes=s["block"])
 
 
 def settings_text() -> str:
     s = settings()
     days = " ו".join(DAY_LABEL[d] for d in s["days"])
+    if s["split"] > 1:
+        pause = f" והפסקה של {s['break']} דק' ביניהם" if s["break"] else ""
+        return (f"ימי {days}, {s['start']:%H:%M}–{s['end']:%H:%M}, {s['split']} קורסים "
+                f"בכל יום (כ-{s['block']} דק' לכל אחד){pause}")
     pause = f", הפסקה של {s['break']} דק' באמצע" if s["break"] else ""
     return f"ימי {days}, {s['start']:%H:%M}–{s['end']:%H:%M}{pause}"
+
+
+def _split_request(text: str) -> Optional[int]:
+    """כמה קורסים ביום לימוד: 'שעתיים כלכלה ושעתיים חשבונאות', 'שני קורסים בכל יום'."""
+    if re.search(r"קורס אחד (בכל|ב|ל)|רק קורס אחד|בלי לחלק|קורס אחרי קורס", text):
+        return 1
+    m = re.search(r"(\d|שני|שתי|שלושה|שלוש)\s+קורסים\s+(בכל|ב|ל|במקביל)", text)
+    if m:
+        word = m.group(1)
+        return int(word) if word.isdigit() else NUMBER_WORDS[word]
+    names = [e for e in tutor.exams() if any(
+        w and re.search(rf"(^|[\s,ו])(ב|ל)?{re.escape(w)}", text)
+        for w in (x.lstrip("ו") for x in re.split(r"[\s,']+", e["name"])) if len(w) >= 4)]
+    if len(names) >= 2 and re.search(r"שעה|שעתיים|שעות|דקות|חצי", text):
+        return len(names)
+    return None
 
 
 NUMBER_WORDS = {"אחת": 1, "אחד": 1, "פעם": 1, "שתיים": 2, "שתי": 2, "שני": 2, "פעמיים": 2,
@@ -123,8 +163,9 @@ def set_schedule(text: str) -> str:
     """
     from app import tutor_rg
     current = settings()
+    day_text = re.sub(r"שני\s+(ה)?קורסים", " ", text)   # "שני קורסים" אינו יום שני
     days = [DAY_NAMES[n] for n in DAY_NAMES
-            if re.search(rf"(^|[\s,ובל]){n}($|[\s,])", text)]
+            if re.search(rf"(^|[\s,ובל]){n}($|[\s,])", day_text)]
     days = list(dict.fromkeys(days))
     m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(?:-|–|עד)\s*(\d{1,2})(?::(\d{2}))?", text)
     start_only = None if m else (
@@ -134,7 +175,17 @@ def set_schedule(text: str) -> str:
     no_pause = bool(re.search(r"(בלי|ללא) הפסקה", text))
     duration = None if m else _duration_minutes(text)
     weekly = _weekly(text)
-    if not (days or m or start_only or pause or no_pause or duration or weekly):
+    split = _split_request(text)
+    if split and split > 1 and not m:
+        # "שעתיים כלכלה ושעתיים חשבונאות": האורך שנאמר הוא של כל קורס. אורך היום
+        # כולו נלקח רק כשהוא נאמר במפורש ("כל יום לימוד 4 שעות").
+        whole = re.search(r"(יום (ה)?לימוד|יום (ה)?לימודים|מפגש|סך הכול|סהכ)[^,.]{0,25}?"
+                          r"((\d+(?:\.\d+)?)\s*שעות|שעתיים|שלוש שעות|ארבע שעות|חמש שעות)", text)
+        if whole:
+            duration = _duration_minutes(whole.group(4))
+        elif duration:
+            duration = duration * split + current["break"] * (split - 1)
+    if not (days or m or start_only or pause or no_pause or duration or weekly or split):
         return ("מה לשנות? אפשר ימים, שעות, אורך מפגש והפסקה. למשל:\n"
                 "'ימי לימוד ראשון, שלישי וחמישי 18:00-20:00 הפסקה 10'\n"
                 "'מפגש של שעה וחצי'\n"
@@ -164,6 +215,12 @@ def set_schedule(text: str) -> str:
                    "שלישי וחמישי'. עד אז הימים נשארים כמו שהם.")
     elif weekly and days and weekly != len(days):
         ask = f"\n(ביקשת {weekly} מפגשים בשבוע וציינת {len(days)} ימים; קבעתי לפי הימים.)"
+    if split and ((end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)) \
+            // split < MIN_BLOCK and split > 1:
+        return (f"היום קצר מדי ל-{split} קורסים: כל קורס צריך לפחות שעה. האריכו את "
+                "המפגש או בחרו פחות קורסים ביום.")
+    if split:
+        tutor_rg.kv_set("plan_split", str(min(split, MAX_SPLIT)))
     tutor_rg.kv_set("plan_start", f"{start:%H:%M}")
     tutor_rg.kv_set("plan_end", f"{end:%H:%M}")
     if days:
@@ -172,14 +229,14 @@ def set_schedule(text: str) -> str:
         tutor_rg.kv_set("plan_break", "0")
     elif pause:
         tutor_rg.kv_set("plan_break", str(min(int(pause.group(1)), 60)))
-    changed = (days or m or start_only or pause or no_pause or duration)
+    changed = (days or m or start_only or pause or no_pause or duration or split)
     return ("עודכן: " if changed else "לא שיניתי עדיין: ") + settings_text() + "." + ask
 
 
 SCHEDULE_RE = (r"(לשנות|תשני|שני את|לעדכן|תעדכני|עדכני|להאריך|לקצר|תאריכי|תקצרי|להוסיף|"
                r"תוסיפי|הוסיפי|להוריד|תורידי|אורך|תדירות|בשבוע|במקום|רוצה ללמוד)")
 # רק המפגשים הקבועים: "שיעור נהיגה ביום שלישי" הוא אירוע ביומן, לא שינוי של התוכנית
-SCHEDULE_TOPIC = r"(מפגש|לימוד|ללמוד|אורך (ה)?שיעור|(ה)?שיעורים|תדירות)"
+SCHEDULE_TOPIC = r"(מפגש|לימוד|ללמוד|נלמד|אורך (ה)?שיעור|(ה)?שיעורים|תדירות|קורסים)"
 ONE_TIME = r"(^|\s)(מחר|מחרתיים|היום|הערב|השבוע|בשבוע הבא)(\s|$)|\d{1,2}[./]\d{1,2}"
 
 
@@ -187,6 +244,8 @@ def is_schedule_request(t: str) -> bool:
     """בקשה לשנות את זמני המפגשים, בניסוח חופשי — לא שאלה על חומר הלימוד."""
     if re.search(r"^(ימי|שעות|זמני) (ה)?לימוד", t):
         return True
+    if re.search(r"(כל|בכל) יום (ה)?לימוד(ים)?\s", t) and _split_request(t):
+        return True                                   # "כל יום לימוד: שעתיים כלכלה ושעתיים חשבונאות"
     if not (re.search(SCHEDULE_RE, t) and re.search(SCHEDULE_TOPIC, t)):
         return False
     if re.search(ONE_TIME, t):
@@ -275,20 +334,20 @@ def rebuild() -> int:
                              "AND day < ?", (today.isoformat(),)):
         _close(stale, complete=False)                 # מפגש שננטש באמצע
     active = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'active'")
-    old = {r["day"]: r for r in tutor._rows(
+    old = {(r["day"], r["slot"]): r for r in tutor._rows(
         "SELECT * FROM tutor_plan_sessions WHERE state = 'planned'")}
     skip = set(json.loads(active["units"])) if active else set()
-    ended_today = bool(tutor._one(
-        "SELECT 1 AS x FROM tutor_plan_sessions WHERE day = ? AND state IN "
-        "('done', 'partial', 'active')", (today.isoformat(),)))
-    include_today = (not ended_today
-                     and now.time() < (datetime.combine(today, s["start"])
-                                       + timedelta(minutes=45)).time())
-    slots = _slots(today, include_today)
-    planned = []
+    # חלק של היום שכבר נלמד (או שהשעה שלו עברה) לא מתוכנן שוב להיום
+    taken = {r["slot"] for r in tutor._rows(
+        "SELECT slot FROM tutor_plan_sessions WHERE day = ? AND state IN "
+        "('done', 'partial', 'active')", (today.isoformat(),))}
+    naive = now.replace(tzinfo=None)
+    open_today = [j for j in range(s["split"]) if j not in taken
+                  and naive < slot_window(today, j)[0] + timedelta(minutes=45)]
+    queues = []                                       # לכל קורס: המפגשים שלו לפי הסדר
     for exam in tutor_teach._targets():
         groups = tutor_exam.lesson_groups(exam["code"])
-        bucket, used = [], 0
+        bucket, used, planned = [], 0, []
         for unit in remaining_units(exam["code"], skip) + [None]:
             if unit is None or (bucket and used + unit["minutes"] > s["net"]):
                 if bucket:
@@ -300,20 +359,32 @@ def rebuild() -> int:
             if unit is not None:
                 bucket.append(unit)
                 used += unit["minutes"]
-    planned = planned[:MAX_SESSIONS]
+        if planned:
+            queues.append(planned)
+    # יום מחולק: כל חלק שייך לקורס אחר, לפי סדר הקורסים. קורס שהסתיים מפנה את
+    # מקומו לקורס הבא, וכשנשאר קורס אחד הוא מקבל את כל חלקי היום.
+    placed = []
+    for day in _slots(today, bool(open_today)):
+        if not queues or len(placed) >= MAX_SESSIONS:
+            break
+        tracks = queues[:s["split"]]
+        for j in (open_today if day == today else range(s["split"])):
+            track = tracks[j % len(tracks)]
+            if track:
+                placed.append((day.isoformat(), j, track.pop(0)))
+        queues = [q for q in queues if q]
     with db.get_conn() as conn:
         conn.execute("DELETE FROM tutor_plan_sessions WHERE state = 'planned'")
-        for p in planned:
-            day = next(slots).isoformat()
-            before = old.pop(day, None) or {}
+        for day, slot, p in placed:
+            before = old.pop((day, slot), None) or {}
             conn.execute(
-                "INSERT INTO tutor_plan_sessions (exam, day, units, minutes, title, event_id, "
-                "event_sig, notified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (p["exam"], day, json.dumps(p["units"]), p["minutes"], p["title"],
+                "INSERT INTO tutor_plan_sessions (exam, day, slot, units, minutes, title, "
+                "event_id, event_sig, notified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (p["exam"], day, slot, json.dumps(p["units"]), p["minutes"], p["title"],
                  before.get("event_id"), before.get("event_sig"),
                  before.get("notified") or 0))
     _orphans.extend(r["event_id"] for r in old.values() if r["event_id"])
-    return len(planned)
+    return len(placed)
 
 
 class _Orphans:
@@ -359,14 +430,12 @@ def _calendar():
 
 
 def _event_body(session: dict) -> dict:
-    s = settings()
-    start = datetime.combine(date.fromisoformat(session["day"]), s["start"])
-    end = datetime.combine(date.fromisoformat(session["day"]), s["end"])
+    start, end = slot_window(date.fromisoformat(session["day"]), session.get("slot") or 0)
     agenda = "\n".join(f"• {line}" for line in agenda_lines(session))
     return {
         "summary": "📚 לימודים: " + (session["title"] or ""),
         "description": (f"מערך המפגש (כ-{session['minutes']} דקות לימוד נטו):\n{agenda}\n\n"
-                        "לפתיחה: לכתוב לניקול 'מתחילים'."),
+                        "לפתיחה: לכתוב לניקול 'יום לימודים' (אזור הלמידה) או 'מתחילים'."),
         "start": {"dateTime": start.isoformat(timespec="seconds"), "timeZone": "Asia/Jerusalem"},
         "end": {"dateTime": end.isoformat(timespec="seconds"), "timeZone": "Asia/Jerusalem"},
         "colorId": COLOR_STUDY,
@@ -376,10 +445,8 @@ def _event_body(session: dict) -> dict:
 async def _busy(session: dict) -> Optional[str]:
     """שם האירוע שתופס את חלון המפגש, או None כשהוא פנוי."""
     from app import executors
-    s = settings()
-    day = date.fromisoformat(session["day"])
-    start = datetime.combine(day, s["start"], tzinfo=tutor.TZ)
-    end = datetime.combine(day, s["end"], tzinfo=tutor.TZ)
+    start, end = (t.replace(tzinfo=tutor.TZ) for t in slot_window(
+        date.fromisoformat(session["day"]), session.get("slot") or 0))
     mine = {r["event_id"] for r in tutor._rows(
         "SELECT event_id FROM tutor_plan_sessions WHERE event_id IS NOT NULL")}
     for ev in await executors.fetch_events(start, end):
@@ -402,6 +469,7 @@ async def sync_calendar() -> list[str]:
     if service is None:
         return ["היומן לא מחובר, אז המפגשים לא נכתבו אליו."]
     notes = []
+    ahead = CALENDAR_AHEAD * settings()["split"]      # אותו מספר ימים, גם כשיום מחולק
 
     def drop_orphans():
         for event_id in list(_orphans):
@@ -416,7 +484,7 @@ async def sync_calendar() -> list[str]:
         moved = False
         for session in tutor._rows(
                 "SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                "ORDER BY day LIMIT ?", (CALENDAR_AHEAD,)):
+                "ORDER BY day, slot LIMIT ?", (ahead,)):
             clash = await _busy(session)
             if clash:
                 _block(session["day"])
@@ -431,9 +499,9 @@ async def sync_calendar() -> list[str]:
     def write():
         drop_orphans()
         rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                           "ORDER BY day")
+                           "ORDER BY day, slot")
         for i, session in enumerate(rows):
-            if i >= CALENDAR_AHEAD:
+            if i >= ahead:
                 if session["event_id"]:              # התרחק מהחלון הקרוב: מורידים מהיומן
                     try:
                         service.events().delete(calendarId="primary",
@@ -482,10 +550,11 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
     """exam = רק המפגשים של קורס אחד, ואז מוצגים יותר מהם."""
     from app import tutor_exam, tutor_teach
     rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state IN ('planned', 'active') "
-                       "ORDER BY day, id")
+                       "ORDER BY day, slot, id")
     if exam:
         rows = [r for r in rows if r["exam"] == exam["code"]]
-    shown = 15 if exam else 6
+    split = settings()["split"]
+    shown = 15 if exam else 6 * split
     lines = [f"🗓 מפגשי הלימוד{' — ' + exam['name'] if exam else ''} — {settings_text()}"]
     if not rows:
         lines.append("אין מה לתכנן כרגע: או שאין עדיין חומר, או שעברת על הכול.")
@@ -493,7 +562,9 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
     lines.append("")
     for r in rows[:shown]:
         mark = " ▶ פעיל" if r["state"] == "active" else (" 📅" if r["event_id"] else "")
-        lines.append(f"{_day_label(r['day'])} · {r['title']} "
+        hour = (f" {slot_window(date.fromisoformat(r['day']), r['slot'])[0]:%H:%M}"
+                if split > 1 else "")
+        lines.append(f"{_day_label(r['day'])}{hour} · {r['title']} "
                      f"({len(json.loads(r['units']))} יחידות, כ-{r['minutes']} דק'){mark}")
     if len(rows) > shown:
         lines.append(f"ועוד {len(rows) - shown} מפגשים."
@@ -519,7 +590,8 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
                          "צריך עוד יום לימוד בשבוע או מפגשים ארוכים יותר. ⚠️")
         lines.append(line)
     lines.append("")
-    lines.append(f"📅 = נכתב ליומן ({CALENDAR_AHEAD} המפגשים הקרובים). לפתיחת מפגש: 'מתחילים'.")
+    lines.append(f"📅 = נכתב ליומן ({CALENDAR_AHEAD} ימי הלימוד הקרובים). לפתיחה: "
+                 "'יום לימודים' שולח קישור לאזור הלמידה, ו'מתחילים' מריץ את המפגש כאן בטלגרם.")
     for note in notes or []:
         lines.append("• " + note)
     return "\n".join(lines)
@@ -538,7 +610,7 @@ def steps(session: dict) -> list[dict]:
     ids = json.loads(session["units"])
     by_id = {u["id"]: u for u in remaining_units(session["exam"], set())}
     out = [{"kind": "review", "label": "חימום: חזרה על מה שכבר למדת", "minutes": WARMUP_MIN}]
-    half, used, paused = session["minutes"] / 2, 0, not s["break"]
+    half, used, paused = session["minutes"] / 2, 0, not s["inner"]
     for uid in ids:
         unit = by_id.get(uid)
         if unit is None:
@@ -557,8 +629,9 @@ def steps(session: dict) -> list[dict]:
             out.append({"kind": "teach", "unit": uid, "label": "הסבר: " + unit["title"],
                         "minutes": max(3, min(12, unit["minutes"] - practice))})
         if questions:
-            out.append({"kind": "practice", "unit": uid, "big": unit["big"],
-                        "label": f"תרגול: {questions} שאלות על {unit['title']}",
+            out.append({"kind": "practice", "unit": uid, "big": unit["big"], "n": questions,
+                        "label": ("תרגול: שאלה אחת על " if questions == 1 else
+                                  f"תרגול: {questions} שאלות על ") + unit["title"],
                         "minutes": max(2, min(practice, unit["minutes"]))})
         used += unit["minutes"]
     out.append({"kind": "cards", "label": "כרטיסיות: מושגים ונוסחאות", "minutes": 5})
@@ -601,6 +674,38 @@ def active_session() -> Optional[dict]:
     return tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'active'")
 
 
+def next_planned() -> Optional[dict]:
+    return tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                      "ORDER BY day, slot LIMIT 1")
+
+
+def activate(session: dict) -> dict:
+    """הופך מפגש מתוכנן לפעיל וקובע את השלבים שלו. מחזיר את המפגש המעודכן."""
+    today = tutor._today().isoformat()
+    plan = steps(session)
+    event_id = session["event_id"]
+    if session["day"] != today and event_id:
+        _orphans.append(event_id)                     # התחלנו מוקדם: האירוע המקורי יוסר
+        event_id = None
+    tutor._exec(
+        "UPDATE tutor_plan_sessions SET state = 'active', step = 0, started_at = ?, day = ?, "
+        "plan = ?, event_id = ? WHERE id = ?",
+        (tutor._now().isoformat(), today, json.dumps(plan, ensure_ascii=False),
+         event_id, session["id"]))
+    return tutor._one("SELECT * FROM tutor_plan_sessions WHERE id = ?", (session["id"],))
+
+
+def advance(session: dict) -> Optional[dict]:
+    """עובר לשלב הבא. None = זה היה השלב האחרון, והמפגש צריך להיסגר."""
+    from app import tutor_teach
+    if session["step"] + 1 >= len(steps(session)):
+        return None
+    tutor_teach._clear(tutor._owner)                  # שיעור שנשאר פתוח מהשלב הקודם
+    tutor._exec("UPDATE tutor_plan_sessions SET step = step + 1, cur_unit = NULL "
+                "WHERE id = ?", (session["id"],))
+    return tutor._one("SELECT * FROM tutor_plan_sessions WHERE id = ?", (session["id"],))
+
+
 async def start_session(chat_id: int) -> str:
     """פותח את המפגש של היום (או הקרוב). "" = נשלחה הודעה."""
     session = active_session()
@@ -608,21 +713,11 @@ async def start_session(chat_id: int) -> str:
         await _send_step(chat_id, session)
         return ""
     rebuild()
-    session = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                         "ORDER BY day LIMIT 1")
+    session = next_planned()
     if session is None:
         return "אין מפגש מתוכנן: או שאין עדיין חומר, או שעברת על הכול. 💪"
-    today = tutor._today().isoformat()
+    session = activate(session)
     plan = steps(session)
-    if session["day"] != today and session["event_id"]:
-        _orphans.append(session["event_id"])          # התחלנו מוקדם: האירוע המקורי יוסר
-        session["event_id"] = None
-    tutor._exec(
-        "UPDATE tutor_plan_sessions SET state = 'active', step = 0, started_at = ?, day = ?, "
-        "plan = ?, event_id = ? WHERE id = ?",
-        (tutor._now().isoformat(), today, json.dumps(plan, ensure_ascii=False),
-         session["event_id"], session["id"]))
-    session = tutor._one("SELECT * FROM tutor_plan_sessions WHERE id = ?", (session["id"],))
     await tutor._tg("sendMessage", {"chat_id": chat_id, "text": (
         f"📚 מפגש: {session['title']}\n{len(plan)} שלבים, כ-{session['minutes']} דקות לימוד "
         "נטו.\nבכל שלב: 'התחל' פותח אותו, ו'סיימתי, הלאה' עובר לבא.")})
@@ -706,7 +801,8 @@ def _close(session: dict, complete: bool) -> int:
     return len(covered - still)
 
 
-async def _finish(chat_id: int, session: dict, complete: bool) -> None:
+async def _finish(chat_id: int, session: dict, complete: bool) -> str:
+    """סוגר את המפגש, שולח סיכום לטלגרם ומחזיר אותו."""
     learned = _close(session, complete)
     stats = tutor._one(
         "SELECT COUNT(*) AS n, SUM(a.grade >= 3) AS ok FROM tutor_attempts a "
@@ -714,18 +810,23 @@ async def _finish(chat_id: int, session: dict, complete: bool) -> None:
     minutes = round((tutor._now() - datetime.fromisoformat(session["started_at"]))
                     .total_seconds() / 60)
     notes = await refresh()
-    nxt = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                     "ORDER BY day LIMIT 1")
+    nxt = next_planned()
     lines = ["🏁 המפגש הושלם." if complete else "⏸ עצרנו כאן. מה שלא הספקנו חוזר לתור.",
              f"למדת {minutes} דקות, {learned} יחידות."]
     if stats["n"]:
         lines.append(f"שאלות: {stats['ok'] or 0} נכונות מתוך {stats['n']}.")
-    if nxt:
+    if nxt and nxt["day"] == tutor._today().isoformat():
+        gap = settings()["gap"]
+        lines.append((f"☕ הפסקה של {gap} דקות, ואז " if gap else "עכשיו ")
+                     + f"החלק הבא של היום: {nxt['title']}. 'מתחילים' כשחוזרים.")
+    elif nxt:
         lines.append(f"המפגש הבא: {_day_label(nxt['day'])} · {nxt['title']}.")
     lines += ["• " + n for n in notes]
-    if complete:
+    if complete and not (nxt and nxt["day"] == tutor._today().isoformat()):
         lines.append("לדרך: 'שיעור שמע' על הנושא של היום.")
-    await tutor._tg("sendMessage", {"chat_id": chat_id, "text": "\n".join(lines)})
+    text = "\n".join(lines)
+    await tutor._tg("sendMessage", {"chat_id": chat_id, "text": text})
+    return text
 
 
 async def handle_callback(callback: dict) -> None:
@@ -736,6 +837,12 @@ async def handle_callback(callback: dict) -> None:
     verb = parts[1] if len(parts) > 1 else ""
     sid = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else -1
     session = tutor._one("SELECT * FROM tutor_plan_sessions WHERE id = ?", (sid,))
+    if verb == "d":                                   # מההתראה: אזור הלמידה בדפדפן
+        from app import tutor_live
+        reply = await tutor_live.open_day(chat_id)
+        if reply:
+            await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
+        return
     if verb == "s":                                   # מההתראה: פתיחת המפגש
         reply = await start_session(chat_id)
         if reply:
@@ -769,15 +876,11 @@ async def handle_callback(callback: dict) -> None:
         i = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else session["step"]
         if i != session["step"]:
             return                                    # לחיצה כפולה על הודעה ישנה
-        if session["step"] + 1 >= len(plan):
+        moved = advance(session)
+        if moved is None:
             await _finish(chat_id, session, complete=True)
             return
-        from app import tutor_teach
-        tutor_teach._clear(chat_id)                   # שיעור שנשאר פתוח מהשלב הקודם
-        tutor._exec("UPDATE tutor_plan_sessions SET step = step + 1, cur_unit = NULL "
-                    "WHERE id = ?", (sid,))
-        await _send_step(chat_id, tutor._one(
-            "SELECT * FROM tutor_plan_sessions WHERE id = ?", (sid,)))
+        await _send_step(chat_id, moved)
 
 
 # ================================================================ מתזמן
@@ -793,19 +896,27 @@ async def tick(send_with_button) -> str:
         tutor_rg.kv_set("plan_refreshed", today)
         await refresh()
     s = settings()
-    session = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                         "AND day = ? AND notified = 0", (today,))
-    if not session:
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                       "AND day = ? AND notified = 0 ORDER BY slot", (today,))
+    if not rows:
         return "אין התראה"
-    start = datetime.combine(tutor._today(), s["start"], tzinfo=tutor.TZ)
+    session = rows[0]                                 # התראה אחת ליום, לפני החלק הראשון
+    start = slot_window(tutor._today(), session["slot"])[0].replace(tzinfo=tutor.TZ)
     if not start - timedelta(minutes=15) <= now <= start + timedelta(minutes=30):
         return "עוד לא הזמן"
-    tutor._exec("UPDATE tutor_plan_sessions SET notified = 1 WHERE id = ?", (session["id"],))
-    await send_with_button(
-        f"📚 מפגש לימוד ב-{s['start']:%H:%M}: {session['title']}\n"
-        f"כ-{session['minutes']} דקות לימוד נטו, עם הפסקה באמצע.",
-        {"inline_keyboard": [[{"text": "▶️ מתחילים",
-                               "callback_data": f"tp:s:{session['id']}"}]]})
+    tutor._exec("UPDATE tutor_plan_sessions SET notified = 1 WHERE state = 'planned' "
+                "AND day = ?", (today,))
+    if len(rows) > 1:
+        body = "\n".join(f"• {slot_window(tutor._today(), r['slot'])[0]:%H:%M} {r['title']}"
+                         for r in rows)
+        text = f"📚 יום לימודים ב-{start:%H:%M}:\n{body}"
+    else:
+        text = (f"📚 מפגש לימוד ב-{start:%H:%M}: {session['title']}\n"
+                f"כ-{session['minutes']} דקות לימוד נטו"
+                + (", עם הפסקה באמצע." if s["inner"] else "."))
+    await send_with_button(text, {"inline_keyboard": [
+        [{"text": "🎥 לאזור הלמידה", "callback_data": f"tp:d:{session['id']}"}],
+        [{"text": "▶️ מתחילים כאן בטלגרם", "callback_data": f"tp:s:{session['id']}"}]]})
     return "נשלחה התראה"
 
 
@@ -817,18 +928,16 @@ async def show_plan(chat_id: int, exam: Optional[dict] = None) -> str:
 
 async def skip_next(chat_id: int) -> str:
     rebuild()
-    session = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                         "ORDER BY day LIMIT 1")
+    session = next_planned()
     if session is None:
         return "אין מפגש מתוכנן לדלג עליו."
-    if session["event_id"]:
-        _orphans.append(session["event_id"])
-        tutor._exec("UPDATE tutor_plan_sessions SET event_id = NULL WHERE id = ?",
-                    (session["id"],))
+    for r in tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                         "AND day = ? AND event_id IS NOT NULL", (session["day"],)):
+        _orphans.append(r["event_id"])
+        tutor._exec("UPDATE tutor_plan_sessions SET event_id = NULL WHERE id = ?", (r["id"],))
     _block(session["day"])
     notes = await refresh()
-    nxt = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                     "ORDER BY day LIMIT 1")
+    nxt = next_planned()
     return (f"דילגתי על המפגש של {_day_label(session['day'])}. החומר שלו עבר למפגש הבא"
             + (f": {_day_label(nxt['day'])}." if nxt else ".")
             + "".join("\n• " + n for n in notes))
@@ -866,6 +975,10 @@ async def study_sessions(action: str = "plan", schedule: str = "", exam: str = "
     from app import tutor_teach
     if action == "start":
         return tutor_teach._quiet(await start_session(tutor._owner), "המפגש נפתח.")
+    if action == "day":
+        from app import tutor_live
+        return tutor_teach._quiet(await tutor_live.open_day(tutor._owner),
+                                  "הקישור לאזור הלמידה נשלח.")
     if action == "skip":
         return await skip_next(tutor._owner)
     if action == "set":
@@ -881,10 +994,12 @@ TOOLS = [
     tutor._fn("study_sessions", (
         "מפגשי הלימוד הקבועים (מערכי שיעור ביומן): plan = רשימת המפגשים/השיעורים "
         "שתוכננו ומתי כל קורס יסתיים ('תציגי את תוכנית המפגשים', 'אילו שיעורים "
-        "בנית', גם לקורס אחד); start = לפתוח את המפגש ('מתחילים'); skip = לדלג על המפגש הקרוב; "
-        "set = לשנות ימים ושעות (schedule: 'ראשון ורביעי 18:00-20:30 הפסקה 15')."), {
-        "action": {"type": "string", "enum": ["plan", "start", "skip", "set"]},
-        "schedule": {"type": "string", "description": "רק ל-set: ימים, שעות והפסקה"},
+        "בנית', גם לקורס אחד); day = להתחיל יום לימודים: שולח קישור לאזור הלמידה בדפדפן, שבו "
+        "כל המפגשים של היום ('יום לימודים', 'אזור הלמידה'); start = להריץ את המפגש כאן "
+        "בטלגרם ('מתחילים'); skip = לדלג על המפגש הקרוב; set = לשנות ימים, שעות וכמה קורסים "
+        "בכל יום (schedule: 'ראשון ורביעי 16:00-20:00, שעתיים כלכלה ושעתיים חשבונאות')."), {
+        "action": {"type": "string", "enum": ["plan", "day", "start", "skip", "set"]},
+        "schedule": {"type": "string", "description": "רק ל-set: ימים, שעות, הפסקה, קורסים ביום"},
         "exam": tutor._EXAM}),
 ]
 

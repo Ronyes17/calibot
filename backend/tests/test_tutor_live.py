@@ -218,3 +218,116 @@ def test_topic_cannot_break_out_of_the_page_script(fresh):
     link = tutor_live.create_room(1, '</script><script>alert(1)</script>"', "חומר", "economics")
     html = tutor_live.page(link.split("t=")[1])
     assert "</script><script>alert(1)" not in html and "<\\/script>" in html
+
+
+# ---------------------------------------------------------------- אזור הלמידה
+
+def day_setup(monkeypatch):
+    """שני קורסים, יום מחולק לשניים; לכל יחידה שאלה אמריקאית אחת."""
+    from app import tutor_sessions as ts
+    monkeypatch.setattr(ts, "_calendar", lambda: None)
+    tutor._exec("DELETE FROM tutor_units")
+    for exam in ("economics", "accounting"):
+        for i in range(2):
+            uid, _ = tutor.save_unit(exam, f"{exam} יחידה {i + 1}", "transcript", f"תוכן {exam} {i} " * 60)
+            tutor._exec(
+                "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+                "correct, explanation, verified, created_at) VALUES (?, ?, 'נ', 'mcq', "
+                "'generated', ?, ?, 1, 'כי כך', 'calc', 'x')",
+                (exam, uid, f"שאלה על {exam} {i}", json.dumps(["א1", "ב2", "ג3", "ד4"])))
+    assert ts.set_schedule("ימי לימוד ראשון 16:00-20:00, שני קורסים בכל יום").startswith("עודכן")
+    return ts
+
+
+def day_token(fresh):
+    link = fresh["sent"][-1]["reply_markup"]["inline_keyboard"][0][0]["url"]
+    return link.split("t=")[1]
+
+
+def test_study_day_command_sends_a_link_to_the_learning_area(fresh, monkeypatch):
+    day_setup(monkeypatch)
+    for text in ("יום לימודים", "התחילי יום לימודים", "מתחילים יום לימודים", "אזור הלמידה"):
+        assert run(tutor.quick(1, text)) == ""
+    msg = fresh["sent"][-1]
+    assert "אזור הלמידה מוכן" in msg["text"]
+    assert "economics" in msg["text"] or "כלכלה" in msg["text"]
+    assert msg["text"].count("•") == 2                               # כלכלה וחשבונאות
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_live")["n"] == 1   # הקישור הקודם בוטל
+    page = fresh["client"].get("/lesson", params={"t": day_token(fresh)})
+    assert page.status_code == 200 and "const DAY = true" in page.text
+    assert run(tutor.quick(1, "שיעור חי על ביקוש")) is not None      # שיעור חי רגיל עדיין קיים
+    assert run(tutor.quick(1, "מה זה יום לימודים ארוך")) != ""       # לא פקודה
+
+
+def test_learning_area_walks_through_both_courses(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    script(monkeypatch, ["הסבר ראשון. מה דעתך?", "מצוין, סיכמנו. [סוף]"] + ["הסבר. [סוף]"] * 6)
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+
+    def op(name, **extra):
+        return c.post("/lesson/day", json={"t": t, "op": name, **extra}).json()
+
+    j = op("state")
+    assert j["between"] and j["minutes"] == 0 and ts.active_session() is None
+    j = op("next")                                                   # "מתחילים": המפגש הראשון נפתח
+    session = ts.active_session()
+    assert session["exam"] == "economics" and j["kind"] == "review" and j["step"] == 0
+    assert op("quiz") == {"none": True, "asked": 0}                  # אין עדיין חזרות
+    assert c.post("/lesson/turn", json={"t": t, "text": ""}).json()["error"] == "step"
+    j = op("next")
+    assert j["kind"] == "teach" and "יחידה 1" in j["label"]
+    first = c.post("/lesson/turn", json={"t": t, "text": ""}).json()
+    assert first["text"].startswith("הסבר ראשון") and not first["done"]
+    assert c.post("/lesson/turn", json={"t": t, "text": "הבנתי"}).json()["done"]
+    j = op("next")
+    assert j["kind"] == "practice"
+    q = op("quiz")
+    assert q["q"]["options"] == ["א1", "ב2", "ג3", "ד4"] and q["n"] == 1
+    assert op("answer", id=q["q"]["id"] + 99, choice=1)["error"] == "stale"
+    assert op("answer", id=q["q"]["id"], choice=9)["error"] == "choice"
+    got = op("answer", id=q["q"]["id"], choice=1)
+    assert got["right"] and got["correct"] == 1 and got["feedback"] == "כי כך"
+    assert op("answer", id=q["q"]["id"], choice=1)["error"] == "stale"   # לא נרשם פעמיים
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_attempts")["n"] == 1
+    last = op("quiz"); assert last.get("none"), last
+    # מעבר שלב מאפס את השיחה: היחידה הבאה מתחילה מהתחלה
+    j = op("next")
+    assert j["kind"] == "teach" and "יחידה 2" in j["label"]
+    assert not c.post("/lesson/turn", json={"t": t, "text": ""}).json().get("resumed")
+    while j.get("kind"):                                             # עד סוף המפגש
+        j = op("next")
+    assert j["between"] and j["minutes"] == 15 and "accounting" in j["next"] or "חשבונאות" in j["next"]
+    assert "המפגש הושלם" in j["summary"] and ts.active_session() is None
+    done = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'done'")
+    assert [d["exam"] for d in done] == ["economics"]
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_done")["n"] == 2
+    j = op("next")                                                   # אחרי ההפסקה: חשבונאות
+    assert ts.active_session()["exam"] == "accounting" and j["kind"] == "review"
+    while j.get("kind"):
+        j = op("next")
+    assert j["finished"] and op("next")["finished"]
+
+
+def test_learning_area_stop_and_continue_in_telegram(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    script(monkeypatch, ["הסבר. מה דעתך?"] * 4)
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+    c.post("/lesson/day", json={"t": t, "op": "next"})
+    c.post("/lesson/day", json={"t": t, "op": "next"})               # שלב ההסבר
+    c.post("/lesson/turn", json={"t": t, "text": ""})
+    # ממשיכים בטלגרם: 'הלאה' שם מקדם גם את הדף, והשיחה הישנה לא נגררת
+    session = ts.active_session()
+    run(tutor.handle_callback({"id": "c", "data": f"tp:n:{session['id']}:1",
+                               "message": {"chat": {"id": 1}, "message_id": 1}}))
+    j = c.post("/lesson/day", json={"t": t, "op": "state"}).json()
+    assert j["kind"] == "practice" and j["step"] == 2
+    j = c.post("/lesson/day", json={"t": t, "op": "stop"}).json()
+    assert j["finished"] and "עצרנו כאן" in j["summary"]
+    assert tutor._rows("SELECT state FROM tutor_plan_sessions WHERE state = 'partial'")
+    # קישור של שיעור רגיל לא מקבל את פעולות היום
+    link = tutor_live.create_room(1, "נושא", "חומר", "economics")
+    bad = c.post("/lesson/day", json={"t": link.split("t=")[1], "op": "next"}).json()
+    assert bad["error"] == "expired"
+    assert c.post("/lesson/day", json={"t": "nope", "op": "state"}).status_code == 404

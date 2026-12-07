@@ -266,6 +266,15 @@ async def lesson_turn(payload: dict):
     return await tutor_live.turn(str(payload["t"]), str(payload.get("text") or ""))
 
 
+@router.post("/lesson/day")
+async def lesson_day(payload: dict):
+    from fastapi.responses import JSONResponse
+    from app import tutor_live
+    if tutor_live.room(str(payload.get("t") or "")) is None:
+        return JSONResponse({"error": "expired"}, status_code=404)
+    return await tutor_live.day_op(str(payload["t"]), payload)
+
+
 @router.post("/lesson/audio")
 async def lesson_audio(payload: dict):
     from fastapi.responses import Response
