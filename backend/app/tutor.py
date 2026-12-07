@@ -1657,6 +1657,9 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         return tutor_rg.remove_course(text)
     if re.search(r"^\s*(רשימת ה?קורסים|אילו קורסים|איזה קורסים|הקורסים שלי)", text):
         return tutor_rg.courses_text()
+    moved = tutor_rg.move_topic(text)                 # 'הזיזי את <נושא> לפני <נושא>'
+    if moved is not None:
+        return moved
     from app import tutor_sessions, tutor_teach
     t = re.sub(r"[?!.,״\"']", "", text).strip()
     # בקשות על המפגשים עצמם (לראות את התוכנית, לשנות ימים ושעות) קודמות לכל

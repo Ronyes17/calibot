@@ -275,7 +275,7 @@ def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
 def remaining_units(code: str, skip: set) -> list[dict]:
     """יחידות שעוד לא נלמדו, לפי סדר הקורס, עם הערכת זמן לכל אחת."""
     rows = tutor._rows(
-        "SELECT u.id, u.exam, u.title, u.kind, u.content, "
+        "SELECT u.id, u.exam, u.title, u.kind, u.content, u.source, "
         "(SELECT COUNT(*) FROM tutor_questions q WHERE q.unit_id = u.id AND q.active = 1) AS total, "
         "(SELECT COUNT(*) FROM tutor_questions q LEFT JOIN tutor_reviews r "
         " ON r.question_id = q.id WHERE q.unit_id = u.id AND q.active = 1 "
@@ -288,8 +288,14 @@ def remaining_units(code: str, skip: set) -> list[dict]:
         "WHERE u.exam = ? AND u.kind != 'past_exam' "
         # לפי סדר הקורס באתר; מה שאין לו מקום ידוע (העלאה ידנית) בא אחריו, לפי סדר הקליטה
         "ORDER BY (i.position IS NULL), i.position, u.id", (code,))
-    out, net = [], settings()["net"]
+    out, net, taken = [], settings()["net"], set()
     for u in rows:
+        # סרטון שנקלט פעמיים (ניסיון חוזר) יצר שתי יחידות זהות: מלמדים אחת
+        twin = (u["source"], u["title"]) if u["source"] and u["kind"] == "transcript" else None
+        if twin and twin in taken:
+            continue
+        if twin:
+            taken.add(twin)
         if u["done"] or u["id"] in skip:
             continue
         if u["total"] and not (u["mcq"] or u["opened"]):

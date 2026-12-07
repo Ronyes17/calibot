@@ -459,3 +459,47 @@ def test_sessions_follow_the_course_order_not_the_ingest_order(fresh):
     assert [u["title"] for u in ts.remaining_units("economics", set())] == \
         ["נושא 1", "נושא 2", "נושא 3"]
     assert tutor_rg.set_order("economics", [{"url": "https://site.example/t1", "position": 10}]) == 0
+
+
+def site_course():
+    """שיעור כפי שהוא רשום בדף הקורס: הסבר הפתיחה שני, ו'חלק ג' אחרי השאלות עליו."""
+    from app import tutor_rg
+    titles = ["יחידה 1 – תזוזות חלק א", "יחידה 1 – עקומת תמורה הסבר התחלתי",
+              "שאלה על יתרון יחסי (פורמט א) – חלק 1", "שאלה על יתרון יחסי (פורמט א) – חלק 2",
+              "יחידה 1 הסבר חלק ג (יתרון מוחלט ויחסי)"]
+    for i, title in enumerate(titles):
+        url = f"https://site.example/t{i}"
+        tutor.save_unit("economics", title, "transcript", f"תוכן {i} " * 60, url)
+        tutor_rg.mark_processing("economics", "video", url, "l1", title)
+    order = [{"url": f"https://site.example/t{i}", "position": i * 10} for i in range(5)]
+    tutor_rg.set_order("economics", order)
+    return tutor_rg, order
+
+
+def titles():
+    return [u["title"].split("– ")[-1] if "פורמט" in u["title"] else u["title"]
+            for u in ts.remaining_units("economics", set())]
+
+
+def test_intro_goes_first_and_topics_can_be_moved_by_hand(fresh):
+    rg, order = site_course()
+    assert titles()[0] == "יחידה 1 – עקומת תמורה הסבר התחלתי"        # הסבר הפתיחה עלה לראש
+    assert titles()[1] == "יחידה 1 – תזוזות חלק א"
+    reply = run(tutor.quick(1, "הזיזי את הסבר חלק ג לפני פורמט א) – חלק 1"))
+    assert reply.startswith("הזזתי") and titles() == [
+        "יחידה 1 – עקומת תמורה הסבר התחלתי", "יחידה 1 – תזוזות חלק א",
+        "יחידה 1 הסבר חלק ג (יתרון מוחלט ויחסי)", "חלק 1", "חלק 2"]
+    assert rg.set_order("economics", order) == 0                     # דיווח חוזר לא דורס את השינויים
+    assert titles()[0].endswith("הסבר התחלתי") and titles()[2].startswith("יחידה 1 הסבר חלק ג")
+    assert "מתאים לכמה נושאים" in run(tutor.quick(1, "הזיזי את פורמט א אחרי תזוזות"))
+    assert "לא מצאתי" in run(tutor.quick(1, "הזיזי את מונופול לפני תזוזות"))
+    run(tutor.quick(1, "העבירי את תזוזות חלק א אחרי חלק 2"))
+    assert titles()[-1] == "יחידה 1 – תזוזות חלק א"
+
+
+def test_a_video_ingested_twice_is_taught_once(fresh):
+    rg, _ = site_course()
+    tutor.save_unit("economics", "שאלה על יתרון יחסי (פורמט א) – חלק 2", "transcript",
+                    "תמלול שני של אותו סרטון " * 40, "https://site.example/t3")
+    got = [u["title"] for u in ts.remaining_units("economics", set())]
+    assert got.count("שאלה על יתרון יחסי (פורמט א) – חלק 2") == 1 and len(got) == 5
