@@ -263,7 +263,8 @@ async def lesson_turn(payload: dict):
     from app import tutor_live
     if tutor_live.room(str(payload.get("t") or "")) is None:
         return JSONResponse({"error": "expired"}, status_code=404)
-    return await tutor_live.turn(str(payload["t"]), str(payload.get("text") or ""))
+    return await tutor_live.turn(str(payload["t"]), str(payload.get("text") or ""),
+                                 restart=payload.get("restart") is True)
 
 
 @router.post("/lesson/day")
