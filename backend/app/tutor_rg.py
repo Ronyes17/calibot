@@ -24,6 +24,7 @@ env (ברירות מחדל בסוגריים):
 
 import asyncio
 import html as html_lib
+import json
 import logging
 import os
 import re
@@ -47,6 +48,14 @@ HOURS = os.getenv("RG_HOURS", "00:30-06:30")
 MAX_PER_DAY = int(os.getenv("RG_MAX_PER_DAY", 20))
 DELAY = float(os.getenv("RG_DELAY_SEC", 8))
 QUESTIONS_PER_VIDEO = int(os.getenv("RG_QUESTIONS_PER_VIDEO", 4))
+# כתיבת שאלות בזמן הקליטה צורכת פי כמה יותר מכסה מהתמלול עצמו. כברירת מחדל
+# הקליטה רק מתמללת, והשאלות נכתבות אחר כך בקצב קבוע (fill_questions), קודם
+# ליחידות של המפגשים הקרובים.
+QUESTIONS_AT_INGEST = os.getenv("RG_QUESTIONS_AT_INGEST", "0") == "1"
+FILL_PER_DAY = int(os.getenv("RG_FILL_PER_DAY", 30))          # יחידות ביום
+FILL_PER_RUN = int(os.getenv("RG_FILL_PER_RUN", 5))
+FILL_GAP = float(os.getenv("RG_FILL_GAP_SEC", 15))
+QUOTA_RESET_HOUR = int(os.getenv("RG_QUOTA_RESET_HOUR", 10))  # מתי המכסה היומית מתחדשת
 COURSES = dict(
     pair.split("=", 1) for pair in os.getenv(
         "RG_COURSES",
@@ -67,6 +76,7 @@ CREATE TABLE IF NOT EXISTS tutor_rg_items (
     attempts INTEGER NOT NULL DEFAULT 0, note TEXT, done_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tutor_kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tutor_rg_qtried (unit_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS tutor_rg_courses (
     slug TEXT PRIMARY KEY, exam TEXT NOT NULL, added_at TEXT NOT NULL
 );
@@ -393,7 +403,7 @@ async def _process_video(item: dict) -> str:
     exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (item["exam"],))
     unit_id, is_new = tutor.save_unit(item["exam"], item["title"], "transcript", text,
                                       source=item["url"])
-    if is_new and QUESTIONS_PER_VIDEO > 0:
+    if is_new and QUESTIONS_PER_VIDEO > 0 and QUESTIONS_AT_INGEST:
         unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
         await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
     return f"{len(text)} תווים"
@@ -488,13 +498,42 @@ PAUSE_DEFAULT_MIN = 45                                # כשלא ידוע מתי
 _pause_notified = ""
 
 
-def pause_until() -> Optional[datetime]:
-    """עד מתי העיבוד בשרת מושהה בגלל מכסה (None = לא מושהה)."""
-    raw = kv_get("rg_quota_until")
-    if not raw:
+def reserve_until() -> Optional[datetime]:
+    """
+    ביום לימוד, מהרגע שהמכסה היומית מתחדשת ועד סוף המפגש, הקליטה לא רצה:
+    אחרת היא שורפת את המכסה לפני השיעור, וניקול נשארת בלי מודל ללמד.
+    """
+    from app import tutor_sessions
+    try:
+        s = tutor_sessions.settings()
+    except Exception:
         return None
-    until = datetime.fromisoformat(raw)
-    return until if until > tutor._now() else None
+    now = tutor._now()
+    if now.weekday() not in s["days"]:
+        return None
+    end = now.replace(hour=s["end"].hour, minute=s["end"].minute, second=0, microsecond=0)
+    start = now.replace(hour=QUOTA_RESET_HOUR, minute=0, second=0, microsecond=0)
+    return end + timedelta(minutes=5) if start <= now < end else None
+
+
+def pause_reason() -> str:
+    """למה הקליטה מושהה כרגע ("" = לא מושהה)."""
+    raw = kv_get("rg_quota_until")
+    if raw and datetime.fromisoformat(raw) > tutor._now():
+        return "המכסה היומית של שירות התמלול נגמרה"
+    if reserve_until():
+        return "המכסה נשמרת לשיעור של היום"
+    return ""
+
+
+def pause_until() -> Optional[datetime]:
+    """עד מתי העיבוד בשרת מושהה: מכסה שנגמרה, או שמירת המכסה לשיעור."""
+    raw = kv_get("rg_quota_until")
+    quota = datetime.fromisoformat(raw) if raw else None
+    if quota and quota <= tutor._now():
+        quota = None
+    candidates = [d for d in (quota, reserve_until()) if d]
+    return max(candidates) if candidates else None
 
 
 def _pause(seconds: float) -> datetime:
@@ -503,6 +542,58 @@ def _pause(seconds: float) -> datetime:
     if current is None or until > current:
         kv_set("rg_quota_until", until.isoformat())
     return pause_until()
+
+
+def units_without_questions() -> list[dict]:
+    """
+    יחידות שנקלטו ועוד אין להן שאלות, לפי סדר הדחיפות: קודם אלה שבמפגשים
+    המתוכננים הקרובים, אחר כך לפי סדר הקורס.
+    """
+    rows = tutor._rows(
+        "SELECT u.* FROM tutor_units u WHERE u.kind = 'transcript' "
+        "AND NOT EXISTS (SELECT 1 FROM tutor_questions q WHERE q.unit_id = u.id) "
+        "AND u.id NOT IN (SELECT unit_id FROM tutor_rg_qtried) ORDER BY u.id")
+    if not rows:
+        return []
+    order = {}
+    for i, sess in enumerate(tutor._rows(
+            "SELECT units FROM tutor_plan_sessions WHERE state IN ('planned', 'active') "
+            "ORDER BY day, id")):
+        for uid in json.loads(sess["units"]):
+            order.setdefault(uid, i)
+    return sorted(rows, key=lambda u: (order.get(u["id"], 10 ** 6), u["id"]))
+
+
+async def fill_questions() -> str:
+    """
+    כותב שאלות ליחידות שנקלטו בלעדיהן, כמה בכל ריצה ועד תקרה יומית. לא רץ
+    כשהמכסה נגמרה או כשהיא שמורה לשיעור.
+    """
+    from app import vision
+    if pause_until():
+        return "מושהה"
+    today = tutor._today().isoformat()
+    used = int((kv_get("rg_fill_count") or "0") if kv_get("rg_fill_day") == today else 0)
+    done = 0
+    for i, unit in enumerate(units_without_questions()[:FILL_PER_RUN]):
+        if used + done >= FILL_PER_DAY:
+            break
+        if i:
+            await asyncio.sleep(FILL_GAP)
+        exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (unit["exam"],))
+        try:
+            n = await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
+        except Exception as exc:
+            logger.warning("כתיבת שאלות ליחידה %s נכשלה: %s", unit["id"], exc)
+            break
+        if n == 0 and (vision.quota_blocked()
+                       or not await tutor._llm("ענה במילה אחת: כן", max_tokens=16)):
+            break                                     # המודל לא זמין: ננסה בריצה הבאה
+        tutor._exec("INSERT OR IGNORE INTO tutor_rg_qtried (unit_id) VALUES (?)", (unit["id"],))
+        done += 1
+    kv_set("rg_fill_day", today)
+    kv_set("rg_fill_count", str(used + done))
+    return f"נכתבו שאלות ל-{done} יחידות ({used + done}/{FILL_PER_DAY} היום)"
 
 
 def queued() -> int:
@@ -529,7 +620,7 @@ async def ingest_video_bytes(exam_code, url, lesson, title, audio):
             raise RuntimeError("תמלול חלקי")
         return "תמלול ריק"
     unit_id, is_new = tutor.save_unit(exam_code, title, "transcript", text, source=url)
-    if is_new and QUESTIONS_PER_VIDEO > 0:
+    if is_new and QUESTIONS_PER_VIDEO > 0 and QUESTIONS_AT_INGEST:
         unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (unit_id,))
         await tutor.generate_questions(exam, unit, QUESTIONS_PER_VIDEO)
     await _register_done(exam_code, "video", url, lesson, title)
@@ -725,8 +816,12 @@ def status_text() -> str:
         working = queued()
         paused = pause_until()
         if paused:
-            lines.append(f"⏸ מושהית: המכסה היומית של שירות התמלול נגמרה. תמשיך לבד "
+            lines.append(f"⏸ מושהית: {pause_reason()}. תמשיך לבד "
                          f"ב-{paused:%H:%M} ({paused:%d/%m}).")
+        waiting = len(units_without_questions())
+        if waiting:
+            lines.append(f"יחידות שעוד אין להן שאלות תרגול: {waiting} "
+                         f"(נכתבות עד {FILL_PER_DAY} ביום, קודם למפגשים הקרובים)")
         if working:
             lines.append(f"בעיבוד כרגע בשרת: {working}")
     elif kv_get("rg_paused"):

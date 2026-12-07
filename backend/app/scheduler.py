@@ -560,6 +560,16 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         max_instances=1, replace_existing=True,
     )
 
+    async def _study_fill():
+        from app import tutor_rg
+        logger.info("שאלות ליחידות שנקלטו: %s", await tutor_rg.fill_questions())
+
+    scheduler.add_job(
+        _study_fill, CronTrigger(minute=25),
+        id="study_fill", coalesce=True, misfire_grace_time=600,
+        max_instances=1, replace_existing=True,
+    )
+
     async def _study_law():
         from app import tutor_law
 
