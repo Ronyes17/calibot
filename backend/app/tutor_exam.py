@@ -62,7 +62,7 @@ def lesson_groups(exam: str) -> dict:
         rows = tutor._rows(
             "SELECT u.id, u.title, u.kind, i.lesson FROM tutor_units u "
             "LEFT JOIN tutor_rg_items i ON i.url = u.source "
-            "WHERE u.exam = ? ORDER BY u.id", (exam,))
+            "WHERE u.exam = ? ORDER BY (i.position IS NULL), i.position, u.id", (exam,))
     except Exception:
         rows = tutor._rows("SELECT id, title, kind, NULL AS lesson FROM tutor_units "
                            "WHERE exam = ? ORDER BY id", (exam,))

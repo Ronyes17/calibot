@@ -145,6 +145,7 @@ def main() -> int:
             log(f"האתר חסם ({page.status_code}) — יוצא בלי לנסות שוב.")
             return 3
         topics = rg.parse_outline(page.text, slug)
+        _send_order(api, base, token, exam, slug, topics, booklets)
         # חוברת לכל שיעור: מגלים פעם אחת (דף הנושא הראשון של השיעור) ושומרים
         # במטמון מקומי, כך שגם שיעורים שכל הסרטונים שלהם כבר נקלטו מקבלים חוברת.
         firsts = {}
@@ -296,6 +297,36 @@ def _ffmpeg(playlist: str, out: Path) -> None:
          "-reconnect_delay_max", "10",
          "-i", playlist, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out)],
         check=True, timeout=900)
+
+
+_order_sent: dict = {}
+
+
+def _send_order(api, base, token, exam, slug, topics, booklets) -> None:
+    """
+    מדווח לשרת על סדר הקורס באתר (פעם אחת, ושוב רק כשמשהו השתנה). חוברת
+    התרגילים של שיעור באה אחרי הנושא האחרון שלו. כשל כאן לא עוצר את הקליטה.
+    """
+    items, last = [], {}
+    for i, t in enumerate(topics):
+        items.append({"url": t["url"], "position": i * 10})
+        last[t["lesson"]] = i * 10
+    for lesson, pos in last.items():
+        url = booklets.get(f"{slug}/{lesson}")
+        if url:
+            items.append({"url": url, "position": pos + 5})
+    if not items or _order_sent.get(exam) == items:
+        return
+    try:
+        resp = api.post(f"{base}/study/rg/order", headers={"X-Study-Token": token},
+                        json={"exam": exam, "items": items})
+        if resp.status_code == 200:
+            _order_sent[exam] = items
+            changed = resp.json().get("changed")
+            if changed:
+                log(f"סדר הקורס עודכן בשרת ({exam}): {changed} פריטים.")
+    except Exception as exc:
+        log(f"עדכון סדר הקורס נכשל (לא עוצר את הקליטה): {exc}")
 
 
 def _server_get(client, url, token, params=None, **kwargs):

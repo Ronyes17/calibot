@@ -373,3 +373,35 @@ def test_reload_shows_the_whole_lesson_and_restart_begins_again(fresh, monkeypat
     assert again["text"].startswith("מתחילים שוב") and not again["done"]
     assert "הבנתי" not in prompts[2]                                 # השיחה הקודמת לא נגררת
     assert "🔊 לשמוע שוב" in tutor_live.PAGE and "להסביר שוב מההתחלה" in tutor_live.PAGE
+
+
+def test_reload_keeps_the_open_question_and_reset_undoes_the_day(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    script(monkeypatch, ["הסבר. [סוף]"] * 4)
+    before = tutor._one("SELECT COUNT(*) AS n FROM tutor_attempts")["n"]
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+
+    def op(name, **extra):
+        return c.post("/lesson/day", json={"t": t, "op": name, **extra}).json()
+
+    op("next"); op("next"); op("next")                               # חימום, הסבר, תרגול
+    q = op("quiz")["q"]
+    assert op("quiz")["q"]["id"] == q["id"]                          # רענון הדף: אותה שאלה, לא "נגמרו"
+    op("answer", id=q["id"], choice=0)
+    j = op("next")
+    while j.get("kind"):
+        j = op("next")                                               # המפגש נסגר, יחידות סומנו
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_done")["n"] == 2
+    j = op("reset")
+    assert j["between"] and j["minutes"] == 0 and ts.active_session() is None
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_attempts")["n"] == before
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_done")["n"] == 0
+    assert not tutor._one("SELECT 1 AS x FROM tutor_reviews WHERE question_id = ?", (q["id"],))
+    assert not tutor._rows("SELECT 1 AS x FROM tutor_plan_sessions WHERE state != 'planned'")
+    assert ts.next_planned()["exam"] == "economics"
+
+
+def test_first_speech_part_is_not_a_tiny_fragment():
+    parts = tutor_live.sentences("נכון מאוד. " + "זה משפט הסבר מלא על הרעיון הזה. " * 20)
+    assert len(parts[0]) >= tutor_live.MIN_FIRST

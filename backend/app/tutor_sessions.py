@@ -284,7 +284,10 @@ def remaining_units(code: str, skip: set) -> list[dict]:
         " ON r.question_id = q.id WHERE q.unit_id = u.id AND q.active = 1 "
         " AND q.kind = 'open' AND r.question_id IS NULL) AS opened, "
         "EXISTS (SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = u.id) AS done "
-        "FROM tutor_units u WHERE u.exam = ? AND u.kind != 'past_exam' ORDER BY u.id", (code,))
+        "FROM tutor_units u LEFT JOIN tutor_rg_items i ON i.url = u.source "
+        "WHERE u.exam = ? AND u.kind != 'past_exam' "
+        # לפי סדר הקורס באתר; מה שאין לו מקום ידוע (העלאה ידנית) בא אחריו, לפי סדר הקליטה
+        "ORDER BY (i.position IS NULL), i.position, u.id", (code,))
     out, net = [], settings()["net"]
     for u in rows:
         if u["done"] or u["id"] in skip:

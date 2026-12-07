@@ -50,6 +50,19 @@ async def study_rg_done(token: str = "", x_study_token: str = Header(default="")
             "pause_reason": tutor_rg.pause_reason()}
 
 
+@router.post("/study/rg/order")
+async def study_rg_order(payload: dict, x_study_token: str = Header(default="")):
+    """המחשב מדווח על סדר הקורס באתר, כדי שהמפגשים ייבנו לפיו."""
+    from app import tutor, tutor_rg
+    if not _study_token_ok(x_study_token, ""):
+        raise HTTPException(status_code=403, detail="bad token")
+    exam, items = str(payload.get("exam") or ""), payload.get("items")
+    if not tutor._one("SELECT 1 AS x FROM tutor_exams WHERE code = ?", (exam,)) \
+            or not isinstance(items, list) or len(items) > tutor_rg.MAX_ORDER:
+        raise HTTPException(status_code=400, detail="bad order")
+    return {"changed": tutor_rg.set_order(exam, [i for i in items if isinstance(i, dict)])}
+
+
 @router.get("/study/rg/command")
 async def study_rg_command(token: str = "", finished: int = 0,
                            x_study_token: str = Header(default="")):
