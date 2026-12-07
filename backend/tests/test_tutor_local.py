@@ -202,3 +202,105 @@ def test_partial_transcript_is_retried_not_saved(monkeypatch):
     assert row["state"] == "new" and row["attempts"] == 1 and "חלקי" in row["note"]
     assert not tutor._rows("SELECT * FROM tutor_units")              # בלי יחידה עם חור
     assert tutor_rg.pause_until() is None
+
+
+# ---------------------------------------------------------------- קליטה קלה ושאלות אחר כך
+
+def test_ingest_only_transcribes_and_questions_come_later(monkeypatch):
+    from app import tutor_sessions, vision
+    monkeypatch.setattr(vision, "quota_until", 0.0)
+    monkeypatch.setattr(tutor_rg, "FILL_GAP", 0)
+    generated = []
+
+    async def transcript(audio):
+        return "הסבר על פחת בקו ישר ועל ערך גרט. " * 20
+
+    async def fake_generate(exam, unit, n=0, extra=""):
+        generated.append(unit["id"])
+        tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
+                    "created_at) VALUES (?, ?, 'נ', 'open', 'generated', 'שאלה ארוכה מספיק', 'x')",
+                    (unit["exam"], unit["id"]))
+        return 1
+    monkeypatch.setattr(tutor, "transcribe_audio", transcript)
+    monkeypatch.setattr(tutor, "generate_questions", fake_generate)
+    base = "https://www.regevgutman.co.il/courses/full-accounting-isa-2/lessons/l/topic/"
+    for i in range(4):
+        tutor_rg.mark_processing("accounting", "video", f"{base}t{i}/", "l", f"יחידה {i}")
+        monkeypatch.setattr(tutor, "transcribe_audio",
+                            lambda audio, i=i: _text(f"יחידה {i} על פחת. "))
+        run(tutor_rg._ingest_job("accounting", "video", f"{base}t{i}/", "l", f"יחידה {i}", [b"a"]))
+    units = tutor._rows("SELECT * FROM tutor_units ORDER BY id")
+    assert len(units) == 4 and generated == []                       # הקליטה רק תמללה
+    assert [u["id"] for u in tutor_rg.units_without_questions()] == [u["id"] for u in units]
+    assert "יחידות שעוד אין להן שאלות תרגול: 4" in tutor_rg.status_text() \
+        if tutor_rg.MODE == "local" else True
+
+    # היחידה של המפגש הקרוב מקבלת שאלות ראשונה
+    tutor_sessions.init_tables()
+    tutor._exec("INSERT INTO tutor_plan_sessions (exam, day, units, minutes, title) "
+                "VALUES ('accounting', '2026-12-08', ?, 60, 'x')",
+                (json.dumps([units[2]["id"]]),))
+    monkeypatch.setattr(tutor_rg, "FILL_PER_RUN", 2)
+    monkeypatch.setattr(tutor_rg, "FILL_PER_DAY", 3)
+    assert "ל-2 יחידות (2/3 היום)" in run(tutor_rg.fill_questions())
+    assert generated == [units[2]["id"], units[0]["id"]]
+    assert "ל-1 יחידות (3/3 היום)" in run(tutor_rg.fill_questions())  # התקרה היומית
+    assert "ל-0 יחידות" in run(tutor_rg.fill_questions()) and len(generated) == 3
+    # בזמן השהיה לא נכתבות שאלות
+    tutor_rg.kv_set("rg_fill_count", "0")
+    tutor_rg._pause(3600)
+    assert run(tutor_rg.fill_questions()) == "מושהה" and len(generated) == 3
+
+
+async def _text(prefix):
+    return prefix * 30
+
+
+def test_fill_stops_when_the_model_is_unavailable_and_retries_later(monkeypatch):
+    from app import vision
+    monkeypatch.setattr(vision, "quota_until", 0.0)
+    monkeypatch.setattr(tutor_rg, "FILL_GAP", 0)
+    tutor.save_unit("accounting", "יחידה 1", "transcript", "פחת בקו ישר. " * 30)
+
+    async def nothing(exam, unit, n=0, extra=""):
+        return 0
+
+    async def dead(prompt, max_tokens=4000):
+        return None
+    monkeypatch.setattr(tutor, "generate_questions", nothing)
+    monkeypatch.setattr(tutor, "_llm", dead)
+    assert "ל-0 יחידות" in run(tutor_rg.fill_questions())
+    assert len(tutor_rg.units_without_questions()) == 1              # לא סומנה: ננסה שוב
+
+    async def alive(prompt, max_tokens=4000):
+        return "כן"
+    monkeypatch.setattr(tutor, "_llm", alive)
+    assert "ל-1 יחידות" in run(tutor_rg.fill_questions())
+    assert tutor_rg.units_without_questions() == []                  # אין מה לשאול: לא חוזרים
+
+
+def test_quota_is_reserved_for_the_lesson_on_study_days(monkeypatch):
+    from datetime import datetime
+    from app import tutor_sessions
+    tutor_sessions.init_tables()
+    monkeypatch.setattr(tutor_rg, "reserve_until", tutor_rg.REAL_RESERVE)
+    clock = {}
+    monkeypatch.setattr(tutor, "_now", lambda: clock["now"])
+    tutor_rg.kv_set("plan_days", "6,1,2,3")
+    tutor_rg.kv_set("plan_start", "16:00")
+    tutor_rg.kv_set("plan_end", "20:00")
+
+    def at(day, hour, minute=0):
+        clock["now"] = datetime(2026, 12, day, hour, minute, tzinfo=tutor.TZ)
+        return tutor_rg.pause_until()
+    assert at(7, 12) is None                                         # יום שני: לא יום לימוד
+    assert at(8, 9, 30) is None                                      # שלישי, לפני חידוש המכסה
+    until = at(8, 10, 5)
+    assert until and f"{until:%H:%M}" == "20:05"
+    assert tutor_rg.pause_reason() == "המכסה נשמרת לשיעור של היום"
+    assert at(8, 19, 59) and at(8, 20, 0) is None                    # אחרי המפגש: ממשיכים
+    # מכסה שנגמרה גוברת כשהיא ארוכה יותר
+    clock["now"] = datetime(2026, 12, 8, 12, 0, tzinfo=tutor.TZ)
+    tutor_rg._pause(22 * 3600)
+    assert f"{tutor_rg.pause_until():%d %H}" == "09 10"
+    assert tutor_rg.pause_reason() == "המכסה היומית של שירות התמלול נגמרה"

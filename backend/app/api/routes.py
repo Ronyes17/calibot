@@ -46,7 +46,8 @@ async def study_rg_done(token: str = "", x_study_token: str = Header(default="")
     return {"done": tutor_rg.done_urls(), "courses": tutor_rg.courses(),
             # המחשב מעלה מהר ממה שהשרת מעבד: הוא מחכה כשהתור מלא או כשהמכסה נגמרה
             "queued": tutor_rg.queued(), "max_queue": tutor_rg.MAX_QUEUE,
-            "pause_until": paused.isoformat() if paused else ""}
+            "pause_until": paused.isoformat() if paused else "",
+            "pause_reason": tutor_rg.pause_reason()}
 
 
 @router.get("/study/rg/command")

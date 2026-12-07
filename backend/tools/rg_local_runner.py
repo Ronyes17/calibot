@@ -122,7 +122,8 @@ def main() -> int:
         # של התמלול נגמרת כל מה שהועלה נכשל.
         if state.get("pause_until"):
             until = state["pause_until"][:16].replace("T", " ")
-            log(f"השרת השהה את הקליטה: מכסת התמלול נגמרה. ממשיכים ב-{until}.")
+            why = state.get("pause_reason") or "מכסת התמלול נגמרה"
+            log(f"השרת השהה את הקליטה: {why}. ממשיכים ב-{until}.")
             return 5
         if state.get("queued", 0) >= state.get("max_queue", 10 ** 9):
             log(f"השרת עוד מעבד {state['queued']} פריטים — מחכה שיתפנה.")
