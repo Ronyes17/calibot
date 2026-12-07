@@ -272,3 +272,13 @@ def test_relative_booklet_path_inside_javascript():
         "questions/FlipBook/questions.html")
     only_answers = page.split("document.write('<iframe class=\"flipbookFrame answers\"")[1]
     assert tutor_rg.find_questions_booklet("x" + only_answers) is None
+
+
+def test_sample_lesson_goes_to_its_real_place_when_listed_again():
+    def link(lesson, topic, label=""):
+        return (f'<a href="/courses/c/lessons/{lesson}/topic/{topic}/">{label or topic}</a>')
+    head = '<a href="/courses/c/lessons/l2/">שיעור לדוגמה</a>'
+    page = head + link("l2", "b1") + link("l1", "a1") + link("l2", "b1") + link("l3", "c1")
+    assert [i["title"] for i in tutor_rg.parse_outline(page, "c")] == ["a1", "b1", "c1"]
+    once = head + link("l2", "b1") + link("l1", "a1") + link("l3", "c1")
+    assert [i["title"] for i in tutor_rg.parse_outline(once, "c")] == ["a1", "c1", "b1"]

@@ -441,3 +441,21 @@ def test_first_session_goes_straight_to_teaching(fresh):
     fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
     run(ts.start_session(1))
     assert ts.steps(ts.active_session())[0]["kind"] == "teach"       # אין עדיין על מה לחזור
+
+
+def test_sessions_follow_the_course_order_not_the_ingest_order(fresh):
+    from app import tutor_rg
+    # נקלט בסדר הפוך: היחידה האחרונה בקורס נקלטה ראשונה
+    for i in (3, 2, 1):
+        url = f"https://site.example/t{i}"
+        uid, _ = tutor.save_unit("economics", f"נושא {i}", "transcript", f"תוכן {i} " * 60, url)
+        tutor_rg.mark_processing("economics", "video", url, f"l{i}", f"נושא {i}")
+    assert [u["title"] for u in ts.remaining_units("economics", set())] == \
+        ["נושא 3", "נושא 2", "נושא 1"]
+    changed = tutor_rg.set_order("economics", [
+        {"url": f"https://site.example/t{i}", "position": i * 10} for i in (1, 2, 3)]
+        + [{"url": "https://site.example/unknown", "position": 5}, {"url": 7, "position": 1}])
+    assert changed == 3
+    assert [u["title"] for u in ts.remaining_units("economics", set())] == \
+        ["נושא 1", "נושא 2", "נושא 3"]
+    assert tutor_rg.set_order("economics", [{"url": "https://site.example/t1", "position": 10}]) == 0

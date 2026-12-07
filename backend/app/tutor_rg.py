@@ -196,8 +196,8 @@ def _clean(text: str) -> str:
 def parse_outline(page: str, slug: str) -> list[dict]:
     """רשימת הנושאים של קורס מדף הקורס, לפי סדר ההופעה."""
     prefix = f"/courses/{slug}/lessons/"
-    items, seen, samples = [], set(), set()
-    for m in re.finditer(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S):
+    items, seen, samples, again = [], {}, set(), set()
+    for n, m in enumerate(re.finditer(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)):
         href = m.group(1).split("#")[0]
         path = unquote(urlparse(href).path)
         if prefix in path and "/topic/" not in path and "לדוגמה" in _clean(m.group(2)):
@@ -206,17 +206,25 @@ def parse_outline(page: str, slug: str) -> list[dict]:
             continue
         url = urljoin(BASE + "/", href)
         if url in seen:
+            # שיעור הדוגמה מופיע בראש הדף ואולי שוב במקומו האמיתי בקורס: המקום
+            # האמיתי הוא זה שקובע את הסדר.
+            if seen[url]["lesson"] in samples:
+                seen[url]["at"] = n
+                again.add(seen[url]["lesson"])
             continue
         title = re.sub(r"\s*אורך\s*:?\s*[\d:]+\s*$", "", _clean(m.group(2)))
         if not title:
             continue
-        seen.add(url)
-        items.append({"url": url, "title": title[:200],
-                      "lesson": path.split(prefix, 1)[1].split("/", 1)[0]})
+        item = {"url": url, "title": title[:200], "at": n,
+                "lesson": path.split(prefix, 1)[1].split("/", 1)[0]}
+        seen[url] = item
+        items.append(item)
     # שיעור הדוגמה החינמי מוצג בראש הדף, לפני שיעור 1. לומדים לפי סדר
-    # הקורס, אז הוא עובר לסוף (sort יציב: שאר הסדר נשמר).
-    items.sort(key=lambda i: i["lesson"] in samples)
-    return items
+    # הקורס: אם הוא מופיע שוב בהמשך הדף הוא עובר לשם, ואחרת לסוף (sort יציב:
+    # שאר הסדר נשמר).
+    items.sort(key=lambda i: i["at"])
+    items.sort(key=lambda i: i["lesson"] in samples and i["lesson"] not in again)
+    return [{k: v for k, v in i.items() if k != "at"} for i in items]
 
 
 def is_logged_in(page: str) -> bool:
@@ -663,6 +671,34 @@ async def ingest_booklet_bytes(exam_code, url, lesson, title, images):
         await tutor.generate_questions(exam, unit)
     await _register_done(exam_code, "booklet", url, lesson, title)
     return f"{len(images)} עמודים"
+
+
+MAX_ORDER = 5000
+
+
+def set_order(exam: str, entries: list) -> int:
+    """
+    סדר הקורס כפי שהוא באתר: המחשב שולח לכל פריט את המקום שלו. הקליטה עצמה
+    לא נעשית לפי הסדר (ניסיונות חוזרים, שיעור הדוגמה), ובלי זה מפגשי הלימוד
+    היו מסודרים לפי סדר הקליטה. מחזיר כמה פריטים שינו מקום.
+    """
+    changed = 0
+    with db.get_conn() as conn:
+        for e in entries[:MAX_ORDER]:
+            url, pos = e.get("url"), e.get("position")
+            if not isinstance(url, str) or isinstance(pos, bool) \
+                    or not isinstance(pos, (int, float)):
+                continue
+            changed += conn.execute(
+                "UPDATE tutor_rg_items SET position = ? WHERE url = ? AND exam = ? "
+                "AND (position IS NULL OR position != ?)", (pos, url[:500], exam, pos)).rowcount
+    if changed:
+        try:
+            from app import tutor_sessions
+            tutor_sessions.rebuild()                  # המפגשים נבנים מחדש לפי סדר הקורס
+        except Exception as exc:
+            logger.warning("בניית המפגשים מחדש אחרי עדכון הסדר נכשלה: %s", exc)
+    return changed
 
 
 def done_urls():

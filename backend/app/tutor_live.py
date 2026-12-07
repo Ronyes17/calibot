@@ -36,6 +36,7 @@ ROOM_HOURS = 3
 MAX_TEXT = 1500                 # אורך תור של רון
 MAX_SPEAK = 700                 # אורך קטע להקראה
 FIRST_PART = 160                # הקטע הראשון בתשובה: קצר, כדי שהקול יתחיל מהר
+MIN_FIRST = 90                  # אבל לא קצר מדי: הוא מכסה את הזמן שלוקח להכין את הבא
 PART = 420                      # שאר הקטעים
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_TURNS = 80                  # תקרה לשיעור אחד, נגד לולאה שנתקעה בדפדפן
@@ -75,6 +76,9 @@ LIVE_PROMPT = (
     "בנקודה. בלי Markdown, בלי רשימות, בלי סוגריים ובלי סימנים; מספרים ונוסחאות "
     "במילים.\n"
     "היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים.\n"
+    "החומר הוא תמלול של הרצאה, ועלולות להיות בו שגיאות תמלול של מונחים (למשל "
+    "'עצה' במקום 'היצע', 'תיצרוכת' במקום 'תצרוכת'): אמרי תמיד את המונח המקצועי "
+    "הנכון.\n"
     "השיעור נגמר רק כשכל הרעיונות המרכזיים שבחומר נלמדו — לא לפני. אז סכמי "
     "בארבעה או חמישה משפטים את מה שלמדנו, וכתבי בשורה האחרונה בדיוק: [סוף]\n"
     "{visual}\n"
@@ -172,6 +176,9 @@ def sentences(text: str) -> list[str]:
     parts, current = [], ""
     for piece in re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text).strip()):
         limit = FIRST_PART if not parts else PART
+        # קטע ראשון קצר מדי ("נכון מאוד.") נגמר לפני שהקטע הבא מוכן, ונשמעת שתיקה
+        if not parts and len(current) < MIN_FIRST:
+            limit = PART
         if current and len(current) + len(piece) + 1 > limit:
             parts.append(current)
             current = piece
@@ -410,6 +417,33 @@ async def day_stop(live: dict) -> dict:
     return await _end_block(live, session, complete=False)
 
 
+def day_reset(live: dict) -> dict:
+    """
+    מבטל את מה שנעשה מאז שהקישור נוצר: התשובות שנרשמו, היחידות שסומנו
+    כנלמדו והמפגשים שנפתחו — והיום מתחיל מחדש. (שאלה שכבר נענתה לפני כן
+    נשארת עם מועד החזרה המעודכן; אין דרך לשחזר את הקודם.)
+    """
+    from app import tutor_sessions as ts
+    since = live["created_at"]
+    with db.get_conn() as conn:
+        ids = [r["question_id"] for r in conn.execute(
+            "SELECT DISTINCT question_id FROM tutor_attempts WHERE at >= ?", (since,))]
+        conn.execute("DELETE FROM tutor_attempts WHERE at >= ?", (since,))
+        for qid in ids:
+            conn.execute("DELETE FROM tutor_reviews WHERE question_id = ? AND NOT EXISTS "
+                         "(SELECT 1 FROM tutor_attempts a WHERE a.question_id = ?)", (qid, qid))
+        conn.execute("DELETE FROM tutor_plan_done WHERE at >= ?", (since,))
+        conn.execute("DELETE FROM tutor_plan_sessions WHERE state IN ('done', 'partial') "
+                     "AND finished_at >= ?", (since,))
+        conn.execute("UPDATE tutor_plan_sessions SET state = 'planned', step = 0, plan = NULL, "
+                     "started_at = NULL, cur_unit = NULL WHERE state = 'active'")
+        conn.execute("UPDATE tutor_live SET blocks = ?, studied = '[]', step_key = NULL, "
+                     "history = '[]', turns = 0, done = 0, board = NULL, quiz = NULL "
+                     "WHERE token = ?", (ts.settings()["split"], live["token"]))
+    ts.rebuild()
+    return day_state(room(live["token"]) or live)
+
+
 def _quiz_question(session: dict, st: dict, seen: list) -> Optional[dict]:
     marks = ",".join("?" * len(seen)) or "-1"
     if st["kind"] == "review":                        # חזרות שהגיע זמנן, בקורס של המפגש
@@ -432,7 +466,13 @@ def day_quiz(live: dict) -> dict:
     quiz = json.loads(live.get("quiz") or "{}")
     seen, asked = quiz.get("seen", []), quiz.get("asked", 0)
     limit = QUIZ_REVIEW if st["kind"] == "review" else min(QUIZ_MAX, st.get("n") or QUIZ_MAX)
-    q = _quiz_question(session, st, seen) if asked < limit else None
+    q = None
+    if quiz.get("qid"):                               # הדף נטען מחדש: השאלה שהוצגה ועוד לא נענתה
+        q = tutor._one("SELECT * FROM tutor_questions WHERE id = ? AND active = 1",
+                       (quiz["qid"],))
+        seen = [i for i in seen if i != quiz["qid"]]
+    if q is None and asked < limit:
+        q = _quiz_question(session, st, seen)
     if q is None:
         return {"none": True, "asked": asked}
     tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
@@ -506,6 +546,8 @@ async def day_op(token: str, payload: dict) -> dict:
         return await day_stop(live)
     if op == "quiz":
         return day_quiz(live)
+    if op == "reset":
+        return day_reset(live)
     if op == "answer":
         return await day_answer(live, payload.get("id"), payload.get("choice"),
                                 str(payload.get("text") or ""))
@@ -621,7 +663,7 @@ button:disabled{opacity:.45}
 #txt{flex:1;min-width:0;border:0;border-radius:12px;padding:12px;background:#0f1220;color:var(--ink);font:inherit}
 #start{position:fixed;inset:0;background:rgba(15,18,32,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;z-index:5}
 #start h1{margin:0;font-size:1.5rem}#start p{margin:0;color:var(--dim);max-width:420px;line-height:1.6}
-#start button{font-size:1.1rem;padding:14px 34px}
+#start button{font-size:1.1rem;padding:14px 34px;flex:none}
 label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9rem}
 header button{padding:7px 11px;font-size:.88rem;white-space:nowrap}
 .m .again{display:block;margin-top:8px;padding:5px 10px;font-size:.82rem;background:#2a3157;color:var(--dim)}
@@ -702,7 +744,10 @@ function bubble(cls, text, parts) {
     b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts);
     d.appendChild(b);
   }
-  talk.appendChild(d); talk.scrollTop = talk.scrollHeight; return d;
+  talk.appendChild(d);
+  // הסבר ארוך נפתח מתחילתו, לא מהשורה האחרונה שלו
+  if (cls === "t") talk.scrollTop = Math.max(0, d.offsetTop - talk.offsetTop - 6); else talk.scrollTop = talk.scrollHeight;
+  return d;
 }
 async function replay(parts) {
   if (state === "thinking") return;
@@ -860,7 +905,7 @@ async function sendTurn(text, again) {
   if (text) bubble("s", text);
   setState("thinking");
   const g = gen;
-  let j;
+  let j, spoke = 0;
   try { j = await (await api("lesson/turn", {t: T, text: text || "", restart: !!again})).json(); }
   catch (e) { if (g === gen) { bubble("note", "החיבור נכשל. נסה שוב."); setState("idle"); } return; }
   if (g !== gen) return;
@@ -869,15 +914,18 @@ async function sendTurn(text, again) {
     bubble("note", ERR[j.error] || "משהו השתבש.");
     setState(j.error === "busy" ? "idle" : "done"); return;
   }
+  spoke = playToken + 1;                             // המזהה שההקראה של התור הזה תקבל
   if (j.resumed && j.history) {                      // חזרה לדף: כל השיחה, ולא רק הסוף
     j.history.slice(0, -1).forEach(h => bubble(h.r === "t" ? "t" : "s", h.x, h.parts));
     bubble("t", j.text, j.parts); showVisual(j.visual);
     if (!j.done) await speak(j.parts || [j.text]);   // שיעור שהסתיים לא מוקרא שוב מהסוף
+    else spoke = playToken;
   } else {
     bubble("t", j.text, j.parts); showVisual(j.visual);
     await speak(j.parts || [j.text]);
   }
   if (g !== gen) return;                             // בינתיים עברנו שלב
+  const cut = playToken !== spoke;                   // נקטעה (✋, "לשמוע שוב"): מי שקטע ממשיך משם
   if (j.done && DAY) {
     stopListening(); mode = "wait"; teachDone = true; setState("idle", "ההסבר הסתיים");
     const c = card("סיימנו את ההסבר");
@@ -889,7 +937,7 @@ async function sendTurn(text, again) {
     const c = card(); const b = add(c, "button", "", "↺ להסביר שוב מההתחלה");
     b.onclick = () => { c.remove(); state = "idle"; restart(); }; return;
   }
-  if (state !== "speaking" && state !== "idle") return;   // נקטעה: כבר מקשיבים או חושבים
+  if (cut || (state !== "speaking" && state !== "idle")) return;   // נקטעה: כבר מקשיבים או חושבים
   barge = false;
   if (rec) setState("listening"); else startListening();
 }
