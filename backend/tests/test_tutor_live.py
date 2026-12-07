@@ -236,7 +236,21 @@ def day_setup(monkeypatch):
                 "'generated', ?, ?, 1, 'כי כך', 'calc', 'x')",
                 (exam, uid, f"שאלה על {exam} {i}", json.dumps(["א1", "ב2", "ג3", "ד4"])))
     assert ts.set_schedule("ימי לימוד ראשון 16:00-20:00, שני קורסים בכל יום").startswith("עודכן")
+    due_review("economics"); due_review("accounting")
     return ts
+
+
+def due_review(exam="economics"):
+    """שאלה ישנה שהגיע זמן החזרה שלה: בלעדיה המפגש מדלג על החימום."""
+    tutor._exec(
+        "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+        "correct, explanation, verified, created_at) VALUES (?, NULL, 'נ', 'mcq', "
+        "'generated', 'שאלת חזרה ישנה', ?, 0, 'ה', 'calc', 'x')",
+        (exam, json.dumps(["1", "2", "3", "4"])))
+    qid = tutor._one("SELECT MAX(id) AS i FROM tutor_questions")["i"]
+    tutor.record_attempt(qid, 5)
+    tutor._exec("UPDATE tutor_reviews SET due = '2000-01-01' WHERE question_id = ?", (qid,))
+    return qid
 
 
 def day_token(fresh):
@@ -273,7 +287,7 @@ def test_learning_area_walks_through_both_courses(fresh, monkeypatch):
     j = op("next")                                                   # "מתחילים": המפגש הראשון נפתח
     session = ts.active_session()
     assert session["exam"] == "economics" and j["kind"] == "review" and j["step"] == 0
-    assert op("quiz") == {"none": True, "asked": 0}                  # אין עדיין חזרות
+    assert op("quiz")["q"]["stem"] == "שאלת חזרה ישנה"                # החימום: חזרה שהגיע זמנה
     assert c.post("/lesson/turn", json={"t": t, "text": ""}).json()["error"] == "step"
     j = op("next")
     assert j["kind"] == "teach" and "יחידה 1" in j["label"]
@@ -289,7 +303,7 @@ def test_learning_area_walks_through_both_courses(fresh, monkeypatch):
     got = op("answer", id=q["q"]["id"], choice=1)
     assert got["right"] and got["correct"] == 1 and got["feedback"] == "כי כך"
     assert op("answer", id=q["q"]["id"], choice=1)["error"] == "stale"   # לא נרשם פעמיים
-    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_attempts")["n"] == 1
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_attempts")["n"] == 3   # ועוד שתי חזרות ישנות
     last = op("quiz"); assert last.get("none"), last
     # מעבר שלב מאפס את השיחה: היחידה הבאה מתחילה מהתחלה
     j = op("next")
@@ -331,3 +345,14 @@ def test_learning_area_stop_and_continue_in_telegram(fresh, monkeypatch):
     bad = c.post("/lesson/day", json={"t": link.split("t=")[1], "op": "next"}).json()
     assert bad["error"] == "expired"
     assert c.post("/lesson/day", json={"t": "nope", "op": "state"}).status_code == 404
+
+
+def test_live_lesson_teaches_before_it_asks_and_speech_parts_are_long(fresh, monkeypatch):
+    prompts = script(monkeypatch, ["נלמד היום על ביקוש. " + "זה משפט הסבר מלא על הרעיון. " * 30])
+    link = tutor_live.create_room(1, "ביקוש", "חומר", "economics")
+    got = run(tutor_live.turn(link.split("t=")[1], ""))
+    assert "ללמד אותו, לא לבחון" in prompts[0] and "אל תפתחי בשאלה" in prompts[0]
+    parts = got["parts"]
+    assert len(parts[0]) <= tutor_live.FIRST_PART                    # הקול מתחיל מהר
+    assert all(250 < len(p) <= tutor_live.PART for p in parts[1:-1])   # מעט תפרים
+    assert all(len(p) <= tutor_live.MAX_SPEAK for p in parts)

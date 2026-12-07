@@ -34,7 +34,9 @@ logger = logging.getLogger(__name__)
 
 ROOM_HOURS = 3
 MAX_TEXT = 1500                 # אורך תור של רון
-MAX_SPEAK = 500                 # אורך קטע להקראה
+MAX_SPEAK = 700                 # אורך קטע להקראה
+FIRST_PART = 160                # הקטע הראשון בתשובה: קצר, כדי שהקול יתחיל מהר
+PART = 420                      # שאר הקטעים
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_TURNS = 80                  # תקרה לשיעור אחד, נגד לולאה שנתקעה בדפדפן
 DAY_HOURS = 8                   # אזור הלמידה פתוח ליום לימודים שלם
@@ -54,16 +56,27 @@ CREATE TABLE IF NOT EXISTS tutor_live (
 LIVE_PROMPT = (
     "את ניקול, מורה פרטית, בשיעור חי בעל פה עם רון. הוא לומד לבחינת הרישוי בנושא "
     "{exam}. נושא השיעור: {topic}.\n"
-    "מה שאת כותבת יוקרא בקול, ורון עונה בדיבור. לכן:\n"
-    "- שניים עד ארבעה משפטים קצרים בכל תור, בשפה מדוברת, בגוף שני. בלי Markdown, "
-    "בלי רשימות, בלי סוגריים ובלי סימנים; מספרים ונוסחאות במילים.\n"
-    "- הסבירי צעד אחד, וסיימי בשאלה קצרה אחת שבודקת הבנה.\n"
-    "- התשובה של רון היא תמלול של דיבור, אז ייתכנו בה שגיאות זיהוי: הביני את "
-    "הכוונה. אם הוא שואל שאלה או אומר שלא הבין — עני על זה קודם, בדרך אחרת, "
-    "ורק אז חזרי לשיעור. אם טעה — אמרי מה הבלבול ואל תתקדמי.\n"
-    "- היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים.\n"
-    "- אחרי שישה עד שמונה צעדים, או כשהנושא כוסה, סכמי בשלושה משפטים וכתבי בשורה "
-    "האחרונה בדיוק: [סוף]\n"
+    "רון עוד לא מכיר את החומר: התפקיד שלך ללמד אותו, לא לבחון אותו. את מעבירה את "
+    "כל חומר הקורס שלמטה, לפי הסדר שלו, רעיון אחרי רעיון.\n"
+    "בכל תור:\n"
+    "- למדי רעיון אחד עד הסוף, בשמונה עד שתים עשרה משפטים: מה הוא אומר, למה זה "
+    "כך (ההיגיון שמאחוריו), דוגמה מוחשית עם מספרים מהחומר, ואיך זה מתחבר למה "
+    "שכבר למדנו. אם בחומר יש נוסחה, כלל או הגדרה — אמרי אותם במלואם והסבירי כל "
+    "חלק. אל תקצרי ואל תדלגי על פרטים שמופיעים בחומר.\n"
+    "- רק בסוף התור, שאלה קצרה אחת שבודקת שהרעיון הובן. לעולם אל תשאלי על דבר "
+    "שעוד לא הסברת, ואל תפתחי בשאלה.\n"
+    "- בתור הראשון: משפט אחד על מה נלמד בשיעור, ומיד מתחילים ללמד.\n"
+    "- אחרי תשובה של רון: משפט או שניים של משוב (מה נכון, ואם טעה — מה הבלבול "
+    "וההסבר הנכון), ואז המשיכי ללמד את הרעיון הבא במלואו.\n"
+    "- אם רון שואל שאלה או אומר שלא הבין — עני על זה קודם, בדרך אחרת ועם דוגמה "
+    "אחרת, ורק אז המשיכי. התשובה שלו היא תמלול של דיבור, אז ייתכנו בה שגיאות "
+    "זיהוי: הביני את הכוונה.\n"
+    "מה שאת כותבת יוקרא בקול: שפה מדוברת וחמה, בגוף שני, משפטים שלמים שנגמרים "
+    "בנקודה. בלי Markdown, בלי רשימות, בלי סוגריים ובלי סימנים; מספרים ונוסחאות "
+    "במילים.\n"
+    "היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים.\n"
+    "השיעור נגמר רק כשכל הרעיונות המרכזיים שבחומר נלמדו — לא לפני. אז סכמי "
+    "בארבעה או חמישה משפטים את מה שלמדנו, וכתבי בשורה האחרונה בדיוק: [סוף]\n"
     "{visual}\n"
     "ההמחשה מוצגת לרון על הלוח בזמן שאת מדברת, אז התייחסי אליה ('תסתכל על "
     "הלוח', 'שים לב לקו הכחול').\n\n"
@@ -152,10 +165,14 @@ def _draw(visual: Optional[tuple]) -> Optional[dict]:
 
 
 def sentences(text: str) -> list[str]:
-    """מחלק תשובה לקטעי הקראה קצרים, כדי שהקול יתחיל מהר."""
+    """
+    מחלק תשובה לקטעי הקראה. הראשון קצר, כדי שהקול יתחיל מהר; הבאים ארוכים
+    יותר, כי כל תפר בין קטעים נשמע כקטיעה בדיבור.
+    """
     parts, current = [], ""
     for piece in re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text).strip()):
-        if current and len(current) + len(piece) + 1 > 220:
+        limit = FIRST_PART if not parts else PART
+        if current and len(current) + len(piece) + 1 > limit:
             parts.append(current)
             current = piece
         else:
@@ -194,7 +211,7 @@ async def turn(token: str, said: str) -> dict:
     reply = await tutor._llm(LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
         context=live["context"][:12000], dialogue=tutor_teach._dialogue(history),
-        visual=tutor_teach.VISUAL_RULES), max_tokens=2500)
+        visual=tutor_teach.VISUAL_RULES), max_tokens=4000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply
@@ -224,7 +241,10 @@ async def speak(text: str) -> Optional[bytes]:
         return _audio[key]
     pcm = None
     if tts.GEMINI_TTS_MODEL:
-        pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=60.0)
+        for _ in range(2):                            # ניסיון שני לפני מעבר לקול אחר באמצע משפט
+            pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=60.0)
+            if pcm:
+                break
     if not pcm:
         pcm = await tutor_teach._edge_pcm(text)
     if not pcm:
@@ -831,17 +851,20 @@ async function sendTurn(text) {
 }
 
 // ---- הקראה: קטע אחרי קטע; הבא מוכן בזמן שהנוכחי מתנגן
-function fetchAudio(text) {
-  return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => URL.createObjectURL(b)).catch(() => null);
+function fetchAudio(text, again) {
+  return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => URL.createObjectURL(b))
+    .catch(() => again ? null : fetchAudio(text, true));        // ניסיון שני, שלא ידולג קטע באמצע
 }
 async function speak(parts) {
   const mine = ++playToken;
   setState("speaking");
   if (handsFree) startListening(true);
-  let next = fetchAudio(parts[0]);
+  // כל הקטעים מוזמנים מראש (עד שלושה במקביל), כדי שלא תהיה שתיקה בין קטע לקטע
+  const urls = [];
+  const order = i => { if (i < parts.length && !urls[i]) urls[i] = fetchAudio(parts[i]); };
   for (let i = 0; i < parts.length; i++) {
-    const url = await next;
-    next = i + 1 < parts.length ? fetchAudio(parts[i + 1]) : null;
+    order(i); order(i + 1); order(i + 2);
+    const url = await urls[i];
     if (mine !== playToken) return;                  // נקטעה
     if (!url) continue;                              // בלי קול: הכתוביות נשארות
     await new Promise(done => {
