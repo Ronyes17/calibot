@@ -31,9 +31,9 @@ logging.basicConfig(level=logging.INFO)
 # הטוקן של הבוט. בלי זה הטוקן נכתב ליומני השרת בכל הודעה.
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
-if not os.getenv("GROQ_API_KEY"):
+if os.getenv("LLM_MODEL", "groq/").startswith("groq/") and not os.getenv("GROQ_API_KEY"):
     logging.getLogger(__name__).error(
-        "GROQ_API_KEY חסר: המודל הראשי והתמלול לא זמינים, והכול רץ על הגיבוי החינמי.")
+        "המודל הראשי מוגדר ל-Groq אבל GROQ_API_KEY חסר: הכול רץ על מודל הגיבוי.")
 logger = logging.getLogger(__name__)
 
 # הדומיין הציבורי של ה-droplet. מחליף את ה-ngrok המקודד קשיח.
