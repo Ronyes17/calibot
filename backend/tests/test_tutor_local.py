@@ -310,8 +310,13 @@ def test_missing_groq_key_is_reported_and_pause_can_be_cleared(monkeypatch):
     from app import vision
     monkeypatch.setattr(tutor_rg, "MODE", "local")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    assert "מפתח Groq חסר בשרת" in tutor_rg.status_text()
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    assert "המפתח שלו חסר בשרת" in tutor_rg.status_text()
     monkeypatch.setenv("GROQ_API_KEY", "gsk_x")
+    assert "Groq" not in tutor_rg.status_text()
+    # שרת שמוגדר בכוונה על Gemini בלבד: אין על מה להזהיר
+    monkeypatch.delenv("GROQ_API_KEY")
+    monkeypatch.setenv("LLM_MODEL", "gemini/gemini-3.5-flash")
     assert "Groq" not in tutor_rg.status_text()
 
     monkeypatch.setattr(vision, "quota_until", 0.0)

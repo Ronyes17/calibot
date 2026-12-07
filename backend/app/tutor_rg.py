@@ -602,9 +602,12 @@ def services_problem() -> str:
     וכל השאלות נופלים על Gemini החינמי, והמכסה היומית נגמרת אחרי עשרות
     סרטונים במקום מאות.
     """
-    if not os.getenv("GROQ_API_KEY"):
-        return ("מפתח Groq חסר בשרת (GROQ_API_KEY בקובץ ‎.env). בלי המפתח הכול רץ על "
-                "הגיבוי החינמי, והמכסה היומית נגמרת מהר.")
+    # רק כשהשרת מוגדר לעבוד עם Groq. שרת שמוגדר בכוונה על Gemini בלבד
+    # (LLM_MODEL=gemini/...) לא צריך את המפתח הזה.
+    model = os.getenv("LLM_MODEL", "groq/openai/gpt-oss-120b")
+    if model.startswith("groq/") and not os.getenv("GROQ_API_KEY"):
+        return ("המודל הראשי מוגדר ל-Groq אבל המפתח שלו חסר בשרת (GROQ_API_KEY בקובץ "
+                "‎.env), אז הכול רץ על מודל הגיבוי.")
     return ""
 
 
