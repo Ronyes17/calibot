@@ -1692,6 +1692,9 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         return await tutor_rg.study_source("run_now")
     if re.search(r"(תעצרי|תפסיקי|להפסיק|לעצור)\s+(לקלוט|להקליט|להוריד)", t):
         return await tutor_rg.study_source("pause")
+    if re.search(r"^(שחררי|בטלי|הסירי) (את )?(ה)?השהי(י)?ה|^(המשיכי|תמשיכי) (את )?(ה)?קליטה "
+                 r"עכשיו|^(נסי|תנסי) שוב (את )?(ה)?קליטה", t):
+        return await tutor_rg.study_source("clear_pause")
     if re.search(r"^(תני|תן|תביאי)\s+לי\s+(עוד\s+)?שאלה|^שאלה\s+נוספת|^בואי\s+נתרגל", t):
         exam = resolve_exam(t)
         result = await study_next(exam["name"] if exam else "")
