@@ -96,6 +96,10 @@ class SessionExpired(Exception):
 def init_tables() -> None:
     with db.get_conn() as conn:
         conn.executescript(SCHEMA)
+    try:
+        intro_first()
+    except Exception as exc:                          # סדר הקורס הוא שיפור, לא תנאי לעלייה
+        logger.warning("סידור הסברי הפתיחה נכשל: %s", exc)
 
 
 def courses() -> list[tuple[str, str]]:
@@ -682,23 +686,116 @@ def set_order(exam: str, entries: list) -> int:
     לא נעשית לפי הסדר (ניסיונות חוזרים, שיעור הדוגמה), ובלי זה מפגשי הלימוד
     היו מסודרים לפי סדר הקליטה. מחזיר כמה פריטים שינו מקום.
     """
-    changed = 0
+    changed, pinned = 0, _pins()
     with db.get_conn() as conn:
         for e in entries[:MAX_ORDER]:
             url, pos = e.get("url"), e.get("position")
             if not isinstance(url, str) or isinstance(pos, bool) \
-                    or not isinstance(pos, (int, float)):
-                continue
+                    or not isinstance(pos, (int, float)) or url in pinned:
+                continue                              # מקום שנקבע ידנית לא נדרס
             changed += conn.execute(
                 "UPDATE tutor_rg_items SET position = ? WHERE url = ? AND exam = ? "
                 "AND (position IS NULL OR position != ?)", (pos, url[:500], exam, pos)).rowcount
+    changed += intro_first()
     if changed:
-        try:
-            from app import tutor_sessions
-            tutor_sessions.rebuild()                  # המפגשים נבנים מחדש לפי סדר הקורס
-        except Exception as exc:
-            logger.warning("בניית המפגשים מחדש אחרי עדכון הסדר נכשלה: %s", exc)
+        _replan()
     return changed
+
+
+def _replan() -> None:
+    try:
+        from app import tutor_sessions
+        tutor_sessions.rebuild()                      # המפגשים נבנים מחדש לפי סדר הקורס
+    except Exception as exc:
+        logger.warning("בניית המפגשים מחדש אחרי עדכון הסדר נכשלה: %s", exc)
+
+
+def _pins() -> dict:
+    """מקומות שנקבעו שלא לפי דף הקורס (הסבר פתיחה, 'הזיזי את…'): כתובת -> מקום."""
+    try:
+        return json.loads(kv_get("order_pins") or "{}")
+    except ValueError:
+        return {}
+
+
+def _pin(url: str, position: float) -> None:
+    pins = _pins()
+    pins[url] = position
+    kv_set("order_pins", json.dumps(pins))
+    tutor._exec("UPDATE tutor_rg_items SET position = ? WHERE url = ?", (position, url))
+
+
+INTRO_RE = r"הסבר התחלתי|הסבר ראשוני|מבוא|הקדמה|פתיחה לנושא"
+
+
+def intro_first() -> int:
+    """
+    בדף הקורס הסבר הפתיחה של שיעור מופיע לפעמים אחרי החלק הראשון שלו
+    ("חלק א", ואז "הסבר התחלתי"). כשנושא כזה נמצא בין שלושת הראשונים בשיעור
+    ואינו הראשון, הוא עובר לראש השיעור. מחזיר כמה נושאים זזו.
+    """
+    moved, pinned = 0, _pins()
+    lessons = {}
+    for r in tutor._rows("SELECT * FROM tutor_rg_items WHERE kind = 'video' "
+                         "AND position IS NOT NULL ORDER BY exam, position, id"):
+        lessons.setdefault((r["exam"], r["lesson"]), []).append(r)
+    for rows in lessons.values():
+        for r in rows[1:3]:
+            if re.search(INTRO_RE, r["title"] or "") and r["url"] not in pinned \
+                    and not re.search(INTRO_RE, rows[0]["title"] or ""):
+                _pin(r["url"], rows[0]["position"] - 5)
+                moved += 1
+                break
+    return moved
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text or "")).strip()
+
+
+MOVE_RE = r"^\s*(הזיזי|תזיזי|העבירי|תעבירי)\s+את\s+(.+?)\s+(לפני|אחרי)\s+(.+?)\s*$"
+
+
+def move_topic(text: str) -> Optional[str]:
+    """'הזיזי את <נושא> לפני <נושא>': שינוי ידני של סדר הלימוד. None = לא הפקודה הזאת."""
+    m = re.search(MOVE_RE, text)
+    if not m:
+        return None
+    rows = tutor._rows("SELECT * FROM tutor_rg_items WHERE kind = 'video' "
+                       "AND position IS NOT NULL ORDER BY exam, position, id")
+
+    def find(words: str):
+        want = _plain(words)
+        hits = [r for r in rows if want and want in _plain(r["title"])]
+        exact = [r for r in hits if _plain(r["title"]) == want]
+        return exact or hits
+
+    found = []
+    for words in (m.group(2), m.group(4)):
+        hits = find(words)
+        if not hits:
+            return (f"לא מצאתי נושא שמכיל '{words.strip()}'. כתוב חלק מהשם כפי שהוא "
+                    "מופיע בתוכנית המפגשים.")
+        if len(hits) > 1:
+            names = "\n".join("• " + h["title"] for h in hits[:8])
+            return f"'{words.strip()}' מתאים לכמה נושאים. כתוב שם מדויק יותר:\n{names}"
+        found.append(hits[0])
+    item, target = found
+    if item["url"] == target["url"]:
+        return "זה אותו נושא."
+    if item["exam"] != target["exam"]:
+        return "שני הנושאים בקורסים שונים. אפשר להזיז נושא רק בתוך הקורס שלו."
+    same = [r for r in rows if r["exam"] == target["exam"] and r["url"] != item["url"]]
+    at = next(i for i, r in enumerate(same) if r["url"] == target["url"])
+    before = m.group(3) == "לפני"
+    lo = same[at - 1]["position"] if before and at > 0 else \
+        target["position"] - 10 if before else target["position"]
+    hi = target["position"] if before else \
+        same[at + 1]["position"] if at + 1 < len(same) else target["position"] + 10
+    _pin(item["url"], (lo + hi) / 2)                  # באמצע, בין שני השכנים
+    _replan()
+    return (f"הזזתי: '{item['title']}' יילמד {m.group(3)} '{target['title']}'. "
+            "המפגשים נבנו מחדש; 'תוכנית המפגשים' מציגה את הסדר.")
 
 
 def done_urls():
