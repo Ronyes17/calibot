@@ -102,6 +102,19 @@ def course(n_units=6, questions=20, exam="economics"):
     return ids
 
 
+def due_review(exam="economics"):
+    """שאלה ישנה שהגיע זמן החזרה שלה: בלעדיה המפגש מדלג על החימום."""
+    tutor._exec(
+        "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+        "correct, explanation, verified, created_at) VALUES (?, NULL, 'נ', 'mcq', "
+        "'generated', 'שאלת חזרה ישנה', ?, 0, 'ה', 'calc', 'x')",
+        (exam, json.dumps(["1", "2", "3", "4"])))
+    qid = tutor._one("SELECT MAX(id) AS i FROM tutor_questions")["i"]
+    tutor.record_attempt(qid, 5)
+    tutor._exec("UPDATE tutor_reviews SET due = '2000-01-01' WHERE question_id = ?", (qid,))
+    return qid
+
+
 def sessions(state="planned"):
     return tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = ? ORDER BY day, id",
                        (state,))
@@ -189,6 +202,7 @@ def test_without_calendar_the_plan_still_works(fresh, monkeypatch):
 
 def test_guided_session_runs_step_by_step(fresh):
     ids = course()
+    due_review()
     run(ts.refresh())
     fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
     assert run(tutor.quick(1, "מתחילים")) == ""
@@ -419,3 +433,11 @@ def test_after_the_first_course_the_second_one_is_next_today(fresh):
     assert "הפסקה של 15 דקות" in text and "חשבונאות" in text
     nxt = ts.next_planned()
     assert nxt["day"] == "2026-12-06" and nxt["exam"] == "accounting" and nxt["slot"] == 1
+
+
+def test_first_session_goes_straight_to_teaching(fresh):
+    course()
+    run(ts.refresh())
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
+    run(ts.start_session(1))
+    assert ts.steps(ts.active_session())[0]["kind"] == "teach"       # אין עדיין על מה לחזור

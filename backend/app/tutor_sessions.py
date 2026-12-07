@@ -609,7 +609,11 @@ def steps(session: dict) -> list[dict]:
     s = settings()
     ids = json.loads(session["units"])
     by_id = {u["id"]: u for u in remaining_units(session["exam"], set())}
-    out = [{"kind": "review", "label": "חימום: חזרה על מה שכבר למדת", "minutes": WARMUP_MIN}]
+    from app import tutor_teach
+    out = []
+    if _due_question(session["exam"]) or tutor_teach._open_mistakes(session["exam"]):
+        out.append({"kind": "review", "label": "חימום: חזרה על מה שכבר למדת",
+                    "minutes": WARMUP_MIN})           # במפגש הראשון אין על מה לחזור: ישר ללמוד
     half, used, paused = session["minutes"] / 2, 0, not s["inner"]
     for uid in ids:
         unit = by_id.get(uid)
