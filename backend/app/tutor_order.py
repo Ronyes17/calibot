@@ -26,6 +26,8 @@ PROPOSAL_KEY = "order_proposal"
 MAX_MESSAGE = 3500              # הודעת טלגרם אחת
 PARALLEL = 4                    # כמה שיעורים נבדקים במקביל
 MIN_TOPICS = 3                  # בשיעור קצר מזה אין מה לסדר
+TITLE_CHARS = 48                # שם נושא בהודעה
+MAX_LINES = 20                  # שורות שינוי בהודעה של קורס אחד
 
 ORDER_PROMPT = (
     "לפניך הנושאים (סרטוני השיעור) של שיעור אחד בקורס הכנה לבחינת רישוי בנושא "
@@ -92,24 +94,15 @@ async def show_topics(chat_id: int, text: str) -> str:
         hit = next((g for g in got if g["n"] == int(m.group(1))), None)
         if not hit:
             return f"בקורס {courses[0]['name']} יש {len(got)} שיעורים."
-        lines = [f"📚 {courses[0]['name']} · שיעור {hit['n']} — {len(hit['items'])} נושאים, "
-                 "בסדר שבו הם יילמדו:"]
-        lines += [f"{i}. {r['title']}" for i, r in enumerate(hit["items"], 1)]
-        lines.append("\nלשינוי: 'הזיזי את <נושא> לפני <נושא>', או 'בדקי את סדר הלימוד'.")
+        lines = [f"📚 {courses[0]['name']} · שיעור {hit['n']}"]
+        lines += [f"{i}. {_short(r['title'])}" for i, r in enumerate(hit["items"], 1)]
         await _send(chat_id, "\n".join(lines))
         return ""
-    lines = []
-    for exam in courses:
-        got = lessons(exam["code"])
-        total = sum(len(g["items"]) for g in got)
-        lines.append(f"📚 {exam['name']} — {len(got)} שיעורים, {total} נושאים:")
-        for g in got:
-            first = re.sub(r"\s+", " ", g["items"][0]["title"])[:60]
-            lines.append(f"שיעור {g['n']} ({len(g['items'])} נושאים) · מתחיל ב: {first}")
-        lines.append("")
-    lines.append("לפירוט שיעור: 'נושאי הקורס כלכלה שיעור 2'. לבדיקת הסדר: "
-                 "'בדקי את סדר הלימוד'.")
-    await _send(chat_id, "\n".join(lines))
+    for exam in courses:                              # הודעה אחת לכל קורס: השיעורים בלבד
+        lines = [f"📚 {exam['name']}"]
+        lines += [f"שיעור {g['n']}: {_short(g['items'][0]['title'])} ({len(g['items'])})"
+                  for g in lessons(exam["code"])]
+        await _send(chat_id, "\n".join(lines))
     return ""
 
 
@@ -141,47 +134,64 @@ async def _review_lesson(exam: dict, group: dict, gate: asyncio.Semaphore) -> Op
             "why": str(data.get("why") or "")[:300]}
 
 
+def _short(title: str) -> str:
+    title = re.sub(r"\s+", " ", title or "").strip()
+    return title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS - 1] + "…"
+
+
+def _moved(change: dict) -> list[int]:
+    """
+    המקומות (בסדר החדש) של הנושאים שבאמת זזו: כל מה שמחוץ לרצף הארוך ביותר
+    ששמר על הסדר המקורי. כך נושא אחד שעלה למעלה מוצג כנושא אחד, ולא כל מי
+    שנדחק בגללו.
+    """
+    rank = {t: i for i, t in enumerate(change["was"])}
+    seq = [rank[t] for t in change["titles"]]
+    best, prev = [1] * len(seq), [-1] * len(seq)
+    for i in range(len(seq)):
+        for k in range(i):
+            if seq[k] < seq[i] and best[k] + 1 > best[i]:
+                best[i], prev[i] = best[k] + 1, k
+    keep, i = set(), max(range(len(seq)), key=lambda n: best[n]) if seq else -1
+    while i >= 0:
+        keep.add(i)
+        i = prev[i]
+    return [i for i in range(len(seq)) if i not in keep]
+
+
 def _describe(change: dict) -> list[str]:
-    """רק הקטע שהשתנה בשיעור: מהנושא הראשון שזז ועד האחרון."""
-    was, now = change["was"], change["titles"]
-    first = next(i for i in range(len(now)) if was[i] != now[i])
-    last = next(i for i in range(len(now) - 1, -1, -1) if was[i] != now[i])
-    lines = [f"שיעור {change['n']}" + (f" — {change['why']}" if change["why"] else "")]
-    lines += [f"  {i + 1}. {now[i]}" for i in range(first, last + 1)]
-    return lines
+    """שורה לכל נושא שזז: הנושא, ואחרי מה הוא יילמד."""
+    now = change["titles"]
+    return [f"שיעור {change['n']}: {_short(now[i])} ← "
+            + (f"אחרי {_short(now[i - 1])}" if i else "ראשון בשיעור")
+            for i in _moved(change)]
 
 
 async def review(chat_id: int, text: str) -> str:
     courses = _courses(text)
     if not courses:
         return "עוד לא נקלט חומר מאתר הקורס."
-    await tutor._tg("sendMessage", {
-        "chat_id": chat_id,
-        "text": "בודקת את סדר הלימוד ב" + ", ".join(e["name"] for e in courses)
-                + ". זה לוקח דקה או שתיים."})
-    gate, proposal, lines = asyncio.Semaphore(PARALLEL), {}, []
-    for exam in courses:
+    await tutor._tg("sendMessage", {"chat_id": chat_id, "text": "בודקת את הסדר…"})
+    gate, proposal = asyncio.Semaphore(PARALLEL), {}
+    for exam in courses:                              # הודעה קצרה אחת לכל קורס: רק מה שזז
         got = lessons(exam["code"])
         results = await asyncio.gather(*[_review_lesson(exam, g, gate) for g in got],
                                        return_exceptions=True)
         changes = [c for c in results if isinstance(c, dict)]
-        failed = sum(isinstance(c, Exception) for c in results)
-        if failed:
-            lines.append(f"⚠️ {exam['name']}: {failed} שיעורים לא נבדקו (המודל לא ענה).")
         if not changes:
-            lines.append(f"✅ {exam['name']}: הסדר של {len(got)} השיעורים נראה נכון.")
+            failed = sum(isinstance(c, Exception) for c in results)
+            await _send(chat_id, f"⚠️ {exam['name']}: לא נבדק, המודל לא ענה." if failed
+                        else f"✅ {exam['name']}: הסדר נכון.")
             continue
         proposal[exam["code"]] = [{"lesson": c["lesson"], "urls": c["urls"]} for c in changes]
-        lines.append(f"🔀 {exam['name']} — מציעה לשנות {len(changes)} מתוך {len(got)} שיעורים. "
-                     "הסדר החדש של הקטע שזז:")
-        for c in changes:
-            lines += _describe(c)
-        lines.append("")
+        moves = [line for c in changes for line in _describe(c)]
+        extra = len(moves) - MAX_LINES
+        await _send(chat_id, "\n".join(
+            [f"🔀 {exam['name']}"] + moves[:MAX_LINES]
+            + ([f"ועוד {extra} נושאים."] if extra > 0 else [])))
     tutor_rg.kv_set(PROPOSAL_KEY, json.dumps(proposal) if proposal else None)
     if proposal:
-        lines.append("שום דבר עוד לא השתנה. 'אשרי את הסדר' מחיל את ההצעה, 'בטלי את הסדר' "
-                     "מוותר עליה. ההצעה נשענת על שמות הנושאים בלבד, אז כדאי לעבור עליה.")
-    await _send(chat_id, "\n".join(lines))
+        return "להחיל: 'אשרי את הסדר'. לוותר: 'בטלי את הסדר'."
     return ""
 
 
