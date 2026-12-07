@@ -59,7 +59,7 @@ def order():
 def test_topics_listing(fresh):
     assert run(tutor.quick(1, "נושאי הקורס כלכלה")) == ""
     text = fresh["sent"][-1]["text"]
-    assert "2 שיעורים, 8 נושאים" in text and "שיעור 2 (3 נושאים) · מתחיל ב: מבוא לעלויות" in text
+    assert text == "📚 כלכלה\nשיעור 1: תזוזות חלק א (5)\nשיעור 2: מבוא לעלויות (3)"
     assert run(tutor.quick(1, "נושאי הקורס כלכלה שיעור 1")) == ""
     text = fresh["sent"][-1]["text"]
     assert "1. תזוזות חלק א" in text and "5. שאלות מבחינות – שאלה 1" in text
@@ -71,12 +71,12 @@ def test_review_proposes_and_only_approval_changes_the_order(fresh, monkeypatch)
         "l1": json.dumps({"order": [1, 4, 2, 3, 5], "why": "ההסבר לפני השאלות עליו"}),
         "l2": json.dumps({"order": [1, 2, 3], "why": ""})})
     before = order()
-    assert run(tutor.quick(1, "בדקי את סדר הלימוד בכלכלה")) == ""
+    reply = run(tutor.quick(1, "בדקי את סדר הלימוד בכלכלה"))
+    assert reply == "להחיל: 'אשרי את הסדר'. לוותר: 'בטלי את הסדר'."
     text = fresh["sent"][-1]["text"]
-    assert len(asked) == 2 and "מציעה לשנות 1 מתוך 2 שיעורים" in text
-    assert "שיעור 1 — ההסבר לפני השאלות עליו" in text
-    assert "2. הסבר חלק ג" in text and "4. שאלה על יתרון יחסי – חלק 2" in text
-    assert "1. תזוזות" not in text and "שאלות מבחינות" not in text   # רק הקטע שזז
+    # הודעה קצרה לקורס: רק הנושא שזז, ואחרי מה הוא יילמד
+    assert len(asked) == 2 and text == (
+        "🔀 כלכלה\nשיעור 1: הסבר חלק ג (יתרון מוחלט ויחסי) ← אחרי תזוזות חלק א")
     assert order() == before                                         # עוד לא השתנה כלום
     reply = run(tutor.quick(1, "אשרי את הסדר"))
     assert "3 נושאים זזו" in reply
@@ -93,7 +93,7 @@ def test_bad_or_unchanged_answers_are_ignored_and_cancel_works(fresh, monkeypatc
     answers(monkeypatch, {"l1": json.dumps({"order": [1, 2, 2, 4, 5]}),      # כפילות
                           "l2": "לא JSON"})
     run(tutor.quick(1, "בדקי את סדר הלימוד"))
-    assert "נראה נכון" in fresh["sent"][-1]["text"]
+    assert fresh["sent"][-1]["text"] == "✅ כלכלה: הסדר נכון."
     assert tutor_rg.kv_get(tutor_order.PROPOSAL_KEY) is None
     answers(monkeypatch, {"l1": json.dumps({"order": [5, 4, 3, 2, 1], "why": "x"}),
                           "l2": json.dumps({"order": [1, 2, 3]})})
