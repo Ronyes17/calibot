@@ -294,6 +294,9 @@ def test_quota_is_reserved_for_the_lesson_on_study_days(monkeypatch):
         clock["now"] = datetime(2026, 12, day, hour, minute, tzinfo=tutor.TZ)
         return tutor_rg.pause_until()
     assert at(7, 12) is None                                         # יום שני: לא יום לימוד
+    monkeypatch.setattr(tutor_rg, "RESERVE_FOR_LESSON", False)        # חבילה בתשלום
+    assert at(8, 12) is None
+    monkeypatch.setattr(tutor_rg, "RESERVE_FOR_LESSON", True)
     assert at(8, 9, 30) is None                                      # שלישי, לפני חידוש המכסה
     until = at(8, 10, 5)
     assert until and f"{until:%H:%M}" == "20:05"
