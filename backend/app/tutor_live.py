@@ -44,6 +44,9 @@ DAY_HOURS = 8                   # אזור הלמידה פתוח ליום לימ
 QUIZ_REVIEW = 5                 # שאלות חזרה בחימום
 QUIZ_MAX = 15                   # שאלות לשלב תרגול אחד
 MAX_ANSWER = 3000               # תשובה לשאלה פתוחה
+MAX_CONTEXT = 45000             # חומר של שיעור אחד: תמלול מלא של סרטון ארוך, לא רק תחילתו
+EARLY_TURNS = 2                 # בתורות הראשונים שיעור על חומר ארוך לא יכול להסתיים
+LONG_CONTEXT = 5000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tutor_live (
@@ -119,7 +122,7 @@ def create_room(chat_id: int, topic: str, context: str, exam: Optional[str],
         conn.execute(
             "INSERT INTO tutor_live (token, chat_id, exam, topic, context, created_at, "
             "expires_at, blocks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (token, chat_id, exam, topic[:200], context[:14000], now.isoformat(),
+            (token, chat_id, exam, topic[:200], context[:MAX_CONTEXT], now.isoformat(),
              (now + timedelta(hours=ROOM_HOURS if blocks is None else DAY_HOURS)).isoformat(),
              blocks))
     return f"{base}/lesson?t={token}"
@@ -187,6 +190,16 @@ def sentences(text: str) -> list[str]:
     return parts + ([current] if current else [])
 
 
+def _dialogue(history: list) -> str:
+    """
+    כל השיחה של השיעור, ולא רק סופה: ניקול צריכה לדעת מה כבר לימדה כדי להמשיך
+    מהמקום הנכון בחומר, לא לחזור על עצמה ולא לסיים לפני הזמן.
+    """
+    if not history:
+        return "(השיעור מתחיל עכשיו. פתחי במשפט אחד על מה נלמד, ואז התחילי ללמד.)"
+    return "\n".join(("ניקול: " if h["r"] == "t" else "רון: ") + h["x"] for h in history)
+
+
 async def turn(token: str, said: str, restart: bool = False) -> dict:
     """
     תור אחד בשיעור. said ריק = פתיחת השיעור (או חזרה לדף באמצע, ואז חוזרת
@@ -227,11 +240,14 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
         history.append({"r": "s", "x": said})
     reply = await tutor._llm(LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
-        context=live["context"][:12000], dialogue=tutor_teach._dialogue(history),
+        context=live["context"][:MAX_CONTEXT], dialogue=_dialogue(history),
         visual=tutor_teach.VISUAL_RULES), max_tokens=4000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply
+    taught = sum(1 for h in history if h["r"] == "t")
+    if done and taught < EARLY_TURNS and len(live["context"]) > LONG_CONTEXT:
+        done = False                                  # סיום מוקדם מדי: יש עוד חומר ללמד
     text, visual = tutor_teach._split_visual(reply.replace("[סוף]", ""))
     text = re.sub(r"[*_#`]", "", text).strip()
     if not text:
@@ -292,7 +308,8 @@ async def open_room(chat_id: int, topic: str = "", exam: Optional[dict] = None,
     """פותח כיתה ושולח את הקישור. "" = נשלחה הודעה."""
     from app import tutor_teach
     if unit is not None:
-        topic, context, code = (unit["title"], f"[{unit['title']}]\n{unit['content'][:12000]}",
+        topic, context, code = (unit["title"],
+                                f"[{unit['title']}]\n{unit['content'][:MAX_CONTEXT]}",
                                 unit["exam"])
     elif not topic and (state := tutor_teach._state(chat_id)) and state["mode"] == "lesson":
         topic, context, code = state["topic"], state["context"], state["exam"]
@@ -351,11 +368,12 @@ def _sync_step(live: dict) -> tuple[dict, Optional[dict], Optional[dict]]:
         if st["kind"] == "teach":
             unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (st.get("unit"),))
             if unit:
-                topic, context = unit["title"], f"[{unit['title']}]\n{unit['content'][:12000]}"
+                topic, context = (unit["title"],
+                                  f"[{unit['title']}]\n{unit['content'][:MAX_CONTEXT]}")
         tutor._exec(
             "UPDATE tutor_live SET step_key = ?, history = '[]', turns = 0, done = 0, "
             "board = NULL, quiz = NULL, topic = ?, context = ?, exam = ? WHERE token = ?",
-            (key, topic[:200], context[:14000], session["exam"], live["token"]))
+            (key, topic[:200], context[:MAX_CONTEXT], session["exam"], live["token"]))
         live = tutor._one("SELECT * FROM tutor_live WHERE token = ?", (live["token"],))
     return live, session, st
 
@@ -524,6 +542,7 @@ async def day_answer(live: dict, qid, choice, text: str) -> dict:
         if grade < 0:
             return {"error": "busy"}
         right = grade >= 5
+        feedback = re.sub(r"\n?\s*ציון:\s*(נכון|חלקי|שגוי)\s*$", "", feedback).strip()   # הציון מוצג בכותרת
         feedback += "\n\n(הבדיקה והפתרון הם של ניקול, לא הפתרון הרשמי.)"
     days = tutor.record_attempt(q["id"], grade)
     quiz.update(asked=quiz.get("asked", 0) + 1, qid=None)
@@ -680,7 +699,9 @@ body.noboard #board{display:none}
 .card .opt.ok{background:#17603f}.card .opt.bad{background:#7a2a2a}
 .card .fb{white-space:pre-wrap;font-size:.95rem;color:#d7dbf5}
 .card .acts{display:flex;gap:8px;flex-wrap:wrap}
+.card .clock{font-size:1.6rem;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 @media (min-width:860px){main{flex-direction:row}#board{flex:1.5}#talk{flex:1}}
+@media (max-width:600px){header{flex-wrap:wrap;row-gap:6px}header b{order:9;flex-basis:100%;white-space:normal;font-size:.95rem;line-height:1.35}#pill{margin-inline-end:auto}}
 </style></head><body>
 <div id="start">
   <h1>🎥 שיעור חי עם ניקול</h1>
@@ -715,6 +736,8 @@ const pill = $("pill"), talk = $("talk"), board = $("board"), cap = $("cap");
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let state = "idle";          // idle | speaking | listening | thinking | done
 let rec = null, playing = false, playToken = 0, recorder = null, stream = null, handsFree = false;
+let quietRuns = 0, stopped = false;   // הקשבה שנגמרה בלי דיבור מתחדשת כמה פעמים, אלא אם נעצרה ביד
+let wake = null, ticker = null;       // מסך דלוק בזמן השיעור; שעון ההפסקה
 let barge = false;           // מקשיבים בזמן שניקול מדברת (רק עם אוזניות), כדי לקטוע בדיבור
 const audioEl = new Audio(); // נגן אחד לכל השיעור: נפתח בלחיצה על "מתחילים", אחרת הדפדפן חוסם קול
 const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -768,6 +791,7 @@ function showVisual(v) {
   let img = board.querySelector("img");
   if (!img) { board.querySelector(".empty")?.remove(); img = document.createElement("img"); board.insertBefore(img, cap); }
   img.alt = v.caption || "המחשה";
+  img.onerror = () => { img.remove(); cap.textContent = ""; };   // התמונה כבר לא בשרת: לוח ריק, לא סמל שבור
   img.src = "lesson/visual/" + encodeURIComponent(v.id) + "?t=" + encodeURIComponent(T);
   cap.textContent = v.caption || "";
 }
@@ -812,8 +836,31 @@ function renderAgenda(j) {
     ol.appendChild(li);
   });
 }
+async function keepAwake() {                         // שהמסך לא ייכבה באמצע הסבר ארוך
+  try {
+    if (navigator.wakeLock && !wake) {
+      wake = await navigator.wakeLock.request("screen");
+      wake.addEventListener("release", () => { wake = null; });
+    }
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && $("start").style.display === "none") keepAwake();
+});
+function countdown(parent, minutes) {                // שעון להפסקה
+  const el = add(parent, "div", "clock", "");
+  const end = Date.now() + minutes * 60000;
+  const show = () => {
+    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    el.textContent = left ? String(Math.floor(left / 60)).padStart(2, "0") + ":" + String(left % 60).padStart(2, "0")
+                          : "ההפסקה נגמרה";
+    if (!left) { clearInterval(ticker); ticker = null; }
+  };
+  clearInterval(ticker); ticker = setInterval(show, 1000); show();
+}
 function loadStep(j) {
   stopListening(); stopSpeaking(); curQ = null; gen++; teachDone = false;
+  clearInterval(ticker); ticker = null;
   if (j.error) {
     mode = "wait"; bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
     setState(j.error === "expired" ? "done" : "idle");
@@ -831,6 +878,7 @@ function loadStep(j) {
     mode = "wait"; $("title").textContent = "הבא: " + j.next; setState("idle", j.minutes ? "הפסקה" : "מוכנה");
     const c = card(j.minutes ? "☕ הפסקה של " + j.minutes + " דקות" : "המפגש הבא");
     add(c, "div", "stem", j.next);
+    if (j.minutes) countdown(c, j.minutes);
     action(c, j.minutes ? "חזרתי, ממשיכים ◀" : "מתחילים ▶", goNext, true); return;
   }
   $("title").textContent = j.label;
@@ -840,6 +888,7 @@ function loadStep(j) {
   mode = "wait";
   setState("idle", j.kind === "break" ? "הפסקה" : "מוכנה");
   const c = card(j.kind === "break" ? "☕ " + j.label : j.label);
+  if (j.kind === "break") countdown(c, j.minutes);
   if (j.kind === "cards") add(c, "div", "stem", "הכרטיסיות נמצאות בטלגרם: כותבים לניקול 'כרטיסיות'. אפשר גם לדלג ולעשות אותן אחר כך.");
   if (j.kind === "summary") add(c, "div", "stem", "זה סוף המפגש. בלחיצה הוא ייסגר, היחידות יסומנו כנלמדו ותקבל סיכום.");
   action(c, j.kind === "break" ? "חזרתי, ממשיכים ◀" : j.kind === "summary" ? "🏁 סיום המפגש" : "הלאה ◀", goNext, true);
@@ -950,7 +999,7 @@ function fetchAudio(text, again) {
 async function speak(parts) {
   const mine = ++playToken;
   setState("speaking");
-  if (handsFree) startListening(true);
+  if (handsFree && mode === "teach" && !teachDone) startListening(true);   // קטיעה בדיבור: רק בזמן הסבר
   // כל הקטעים מוזמנים מראש (עד שלושה במקביל), כדי שלא תהיה שתיקה בין קטע לקטע
   const urls = [];
   const order = i => { if (i < parts.length && !urls[i]) urls[i] = fetchAudio(parts[i]); };
@@ -978,6 +1027,7 @@ function stopSpeaking() {
 // ---- הקשבה: זיהוי דיבור בדפדפן, ואם אין — הקלטה שנשלחת לתמלול
 function startListening(whileSpeaking) {
   if (state === "thinking" || state === "done") return;
+  stopped = false; if (!whileSpeaking) quietRuns = 0;
   if (SR) return startRecognition(whileSpeaking);
   if (!whileSpeaking) startRecording();
 }
@@ -999,14 +1049,22 @@ function startRecognition(whileSpeaking) {
       talk.scrollTop = talk.scrollHeight;
     }
   };
-  rec.onerror = e => { if (e.error === "not-allowed") bubble("note", "אין הרשאה למיקרופון. אפשר להקליד."); };
+  rec.onerror = e => {
+    if (e.error !== "no-speech" && e.error !== "aborted") stopped = true;   // תקלה אמיתית: לא מנסים שוב לבד
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") bubble("note", "אין הרשאה למיקרופון. אפשר להקליד.");
+  };
   rec.onend = () => {
     rec = null;
     const said = finalText.trim();
     if (live) live.remove();
     if (said && !barge) sendTurn(said);
     else if (barge && state === "speaking") startRecognition(true);   // ממשיכים להקשיב עד סוף הדיבור
-    else if (state === "listening") setState("idle");
+    else if (state === "listening") {
+      // הדפדפן מפסיק להקשיב אחרי כמה שניות של שקט. מי שחושב על התשובה לא צריך ללחוץ שוב:
+      // ממשיכים להקשיב עוד כמה סבבים, ורק אז חוזרים ל"מוכנה".
+      if (!stopped && !said && quietRuns < 4) { quietRuns++; startRecognition(false); }
+      else setState("idle");
+    }
   };
   try { rec.start(); if (!barge) setState("listening"); } catch (e) { rec = null; }
 }
@@ -1051,6 +1109,7 @@ function autoStop(r) {                               // עוצר אחרי שתי
   } catch (e) {}
 }
 function stopListening() {
+  stopped = true;
   if (rec) { try { rec.stop(); } catch (e) {} }
   if (recorder && recorder.state === "recording") recorder.stop();
 }
@@ -1074,6 +1133,7 @@ $("go").onclick = async () => {
     $("startErr").textContent = "הדפדפן הזה לא תומך במיקרופון. אפשר להקליד.";
   $("start").style.display = "none";
   audioEl.src = SILENCE; audioEl.play().catch(() => {});      // פותח את הקול בתוך הלחיצה
+  keepAwake();
   if (DAY) { loadStep(await day("state")); return; }
   sendTurn("");
 };

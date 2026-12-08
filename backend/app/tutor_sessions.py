@@ -35,6 +35,8 @@ MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפ
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 10                 # כרטיסיות וסיכום
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
+TEACH_MAX = 25                  # הסבר של יחידה אחת: תמלול ארוך הוא שיעור ארוך
+TEACH_CHARS = 900               # תווים של תמלול לדקת הסבר
 CALENDAR_AHEAD = 4              # כמה מפגשים קרובים נכתבים ליומן
 MAX_SESSIONS = 400
 COLOR_STUDY = "3"
@@ -268,7 +270,8 @@ def _block(day: str) -> None:
 # ================================================================ בניית התוכנית
 
 def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
-    teach = 0 if unit["kind"] == "booklet" else min(12, max(3, len(unit["content"]) / 900))
+    teach = 0 if unit["kind"] == "booklet" else \
+        min(TEACH_MAX, max(3, len(unit["content"]) / TEACH_CHARS))
     return max(3, round(teach + mcq * MCQ_MIN + opened * OPEN_MIN))
 
 
@@ -640,7 +643,7 @@ def steps(session: dict) -> list[dict]:
             practice = round(questions * per)
         if unit["kind"] != "booklet":
             out.append({"kind": "teach", "unit": uid, "label": "הסבר: " + unit["title"],
-                        "minutes": max(3, min(12, unit["minutes"] - practice))})
+                        "minutes": max(3, min(TEACH_MAX, unit["minutes"] - practice))})
         if questions:
             out.append({"kind": "practice", "unit": uid, "big": unit["big"], "n": questions,
                         "label": ("תרגול: שאלה אחת על " if questions == 1 else
