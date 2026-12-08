@@ -850,7 +850,7 @@ button.main{background:var(--acc);color:#fff;font-weight:600;flex:1}
 button.rec{background:#c0392b;color:#fff}
 button:disabled{opacity:.45}
 #txt{flex:1;min-width:0;border:0;border-radius:12px;padding:12px;background:#0f1220;color:var(--ink);font:inherit}
-#start{position:fixed;inset:0;background:rgba(15,18,32,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;z-index:5}
+#start{position:fixed;inset:0;background:rgba(15,18,32,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;z-index:30}
 #start h1{margin:0;font-size:1.5rem}#start p{margin:0;color:var(--dim);max-width:420px;line-height:1.6}
 #start button{font-size:1.1rem;padding:14px 34px;flex:none}
 label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9rem}
@@ -858,11 +858,34 @@ header button{padding:7px 11px;font-size:.88rem;white-space:nowrap}
 .m .again{display:block;margin-top:8px;padding:5px 10px;font-size:.82rem;background:#2a3157;color:var(--dim)}
 .dayonly{display:none}body.day .dayonly{display:inline-block}
 body.noboard #board{display:none}
-#agenda{display:none;background:var(--card);border-top:1px solid #2a3157;padding:8px 14px;max-height:42vh;overflow-y:auto}
-#agenda.open{display:block}
-#agenda ol{margin:6px 0;padding:0 18px 0 0;font-size:.9rem;line-height:1.7;color:var(--dim)}
-#agenda li.cur{color:var(--ink);font-weight:600}#agenda li.past{text-decoration:line-through;opacity:.6}
-#agenda .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+/* סרגל צד: כפתור לכל אזור, ולחיצה פותחת את הפירוט שלו במגירה שלצידו */
+body{padding-right:var(--rail)}
+:root{--rail:64px}
+@media (max-width:600px){:root{--rail:48px}}
+#rail{position:fixed;top:0;right:0;bottom:0;width:var(--rail);background:#12162b;border-left:1px solid #2a3157;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px 4px;z-index:20}
+#rail button{background:none;border-radius:10px;padding:8px 2px;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--dim);font-size:.68rem;line-height:1.15}
+#rail button.dayonly{display:none}body.day #rail button.dayonly{display:flex}
+#rail button i{font-style:normal;font-size:1.35rem}
+#rail button.on{background:#2a3157;color:var(--ink)}
+@media (max-width:600px){#rail button span{display:none}}
+#drawer{position:fixed;top:0;bottom:0;right:var(--rail);width:min(340px,calc(100vw - var(--rail) - 16px));background:var(--card);border-left:1px solid #2a3157;z-index:19;transform:translateX(calc(100% + var(--rail)));transition:transform .25s ease;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
+#drawer.open{transform:none}
+#drawer .top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #2a3157}
+#drawer .top button{padding:4px 10px;background:none;font-size:1rem}
+#drawer section{display:none;padding:10px 14px;overflow-y:auto;flex:1}
+#drawer section.on{display:block}
+#drawer ol{margin:8px 0;padding:0 18px 0 0;font-size:.9rem;line-height:1.7;color:var(--dim)}
+#drawer li.cur{color:var(--ink);font-weight:600}#drawer li.past{text-decoration:line-through;opacity:.6}
+#drawer .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#lookPreview{height:150px;display:flex;justify-content:center;align-items:flex-end;background:#12162b;border-radius:14px;margin-bottom:10px}
+#lookPreview svg{height:140px;width:auto;overflow:visible}
+#lookPreview .lids{display:none}
+#lookOptions h4{margin:12px 0 6px;font-size:.82rem;color:var(--dim);font-weight:500}
+#lookOptions .opts{display:flex;flex-wrap:wrap;gap:6px}
+#lookOptions .opts button{padding:6px 11px;font-size:.85rem;background:#2a3157}
+#lookOptions .opts button.on{background:var(--acc);color:#fff}
+#lookOptions .opts button.sw{width:32px;height:32px;padding:0;border-radius:50%;border:2px solid transparent}
+#lookOptions .opts button.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--acc)}
 .card{align-self:stretch;background:var(--card);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;line-height:1.55}
 .card .hd{color:var(--dim);font-size:.85rem}.card .stem{white-space:pre-wrap}
 .card .opt{text-align:right;background:#2a3157;padding:10px 12px}
@@ -884,6 +907,12 @@ body.guided #cap{padding-left:112px;min-height:46px}
 #guide .lids{transform-origin:60px 40px;transform:scaleY(0);animation:blink 4.6s infinite}
 @keyframes blink{0%,94%,100%{transform:scaleY(0)}96%,98%{transform:scaleY(1)}}
 #guide .beakLow{transform:translateY(calc(var(--open,0) * 7px));transition:transform .09s linear}
+#guide .mouth{transform-box:fill-box;transform-origin:center;transform:scaleY(calc(1 + var(--open,0) * 3.4));transition:transform .09s linear}
+#guide.human .lids{transform-origin:60px 45px}
+#guide.human .wingR{transform-origin:81px 87px}#guide.human .wingL{transform-origin:39px 87px}
+#guide.human.speaking .wingR{transform:rotate(-128deg)}
+#guide.human.happy .wingR{transform:rotate(-140deg)}#guide.human.happy .wingL{transform:rotate(140deg)}
+#guide.human.listening .wingL{transform:rotate(150deg) translate(2px,6px)}
 #guide .head{transform-origin:60px 80px;transition:transform .5s}
 #guide .eyes{transition:transform .4s}
 #guide .wing{transition:transform .5s;transform-origin:60px 84px}
@@ -932,12 +961,27 @@ body.guided #cap{padding-left:112px;min-height:46px}
   <p id="topic"></p>
   <p>מדברים חופשי, כמו בשיעור פרטי. הלוח מראה את מה שניקול מסבירה. אפשר לקטוע אותה בכפתור ✋, ואפשר גם להקליד.</p>
   <label class="sw"><input type="checkbox" id="hands"> אני עם אוזניות: אפשר לקטוע אותה גם בדיבור</label>
-  <label class="sw"><input type="checkbox" id="withGuide" checked> עם הדמות של המורה על המסך</label>
+  <label class="sw"><input type="checkbox" id="withGuide" checked> עם הדמות של המורה על המסך (בוחרים ומעצבים אותה בסרגל הצד)</label>
   <button class="main" id="go">מתחילים</button>
   <p id="startErr" style="color:var(--warn)"></p>
 </div>
-<header><button id="menu" class="dayonly" title="סדר היום">☰</button><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
-<div id="agenda"><div class="row"><b id="blockTitle"></b><button id="stop">⏸ מספיק להיום</button></div><ol id="steps"></ol></div>
+<header><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
+<nav id="rail" aria-label="סרגל צד">
+  <button data-pane="plan" class="dayonly" title="מערך שיעור"><i>📋</i><span>מערך שיעור</span></button>
+  <button data-pane="look" title="דמות המורה"><i>🧑‍🏫</i><span>דמות</span></button>
+</nav>
+<aside id="drawer" aria-hidden="true">
+  <div class="top"><b id="drawerTitle"></b><button id="drawerClose" title="סגירה">✕</button></div>
+  <section id="pane-plan">
+    <div class="row"><b id="blockTitle"></b><button id="stop">⏸ מספיק להיום</button></div>
+    <ol id="steps"></ol>
+  </section>
+  <section id="pane-look">
+    <div id="lookPreview"></div>
+    <label class="sw"><input type="checkbox" id="lookOn" checked> להציג את הדמות על המסך</label>
+    <div id="lookOptions"></div>
+  </section>
+</aside>
 <main>
   <div id="board"><div class="empty">הלוח יתמלא כשניקול תתחיל להסביר</div><div id="cap"></div></div>
   <div id="talk"></div>
@@ -990,6 +1034,116 @@ function setState(s, label) {
 // ---- הדמות של המורה: הולכת למקום שמתאים למה שקורה עכשיו, והפה זז כשהיא מדברת
 const guide = $("guide");
 let guideOn = false, mouth = null;
+// הדמות נבחרת ומעוצבת בסרגל הצד: אישה, גבר או חיה, ולאדם גם צבע עור, שיער, זקן,
+// משקפיים, כובע ובגדים. הכול מצויר כאן ב-SVG, ונשמר בדפדפן.
+const OWL = guide.querySelector("svg").innerHTML;
+const SKIN = ["#f8dcc8", "#eebd96", "#cf9566", "#9c6640", "#62402a"];
+const HAIR_C = ["#1d1b1b", "#5b3b24", "#c99d4c", "#b4472b", "#a3a3a3"];
+const CLOTH_C = ["#4f7cff", "#2aa876", "#e05a5a", "#8a5cf0", "#ecb21f", "#3a3f58"];
+const LOOK = {
+  type: {name: "דמות", vals: {woman: "אישה", man: "גבר", animal: "ינשופה"}},
+  skin: {name: "צבע עור", colors: SKIN},
+  hair: {name: "שיער", vals: {long: "ארוך", bob: "קארה", tail: "אסוף", short: "קצר", curly: "מתולתל", bald: "בלי"}},
+  hairColor: {name: "צבע שיער", colors: HAIR_C},
+  beard: {name: "זקן", vals: {none: "בלי", stubble: "זיפים", full: "מלא", mustache: "שפם"}},
+  glasses: {name: "משקפיים", vals: {none: "בלי", round: "עגולים", square: "מרובעים"}},
+  hat: {name: "כובע", vals: {none: "בלי", cap: "מצחייה", beanie: "צמר", grad: "סיום"}},
+  clothes: {name: "בגדים", vals: {shirt: "חולצה", suit: "חליפה", hoodie: "קפוצ'ון"}},
+  color: {name: "צבע הבגד", colors: CLOTH_C},
+};
+const LOOK_DEFAULT = {type: "woman", skin: 1, hair: "long", hairColor: 1, beard: "none", glasses: "none", hat: "none", clothes: "shirt", color: 0};
+function cleanLook(raw) {                            // רק ערכים מוכרים: מה שנשמר בדפדפן לא נכנס ל-SVG כמו שהוא
+  const out = {};
+  for (const k in LOOK_DEFAULT) {
+    const def = LOOK[k], v = raw ? raw[k] : undefined;
+    out[k] = def.colors ? (Number.isInteger(v) && v >= 0 && v < def.colors.length ? v : LOOK_DEFAULT[k])
+                        : (typeof v === "string" && Object.prototype.hasOwnProperty.call(def.vals, v) ? v : LOOK_DEFAULT[k]);
+  }
+  return out;
+}
+let look = LOOK_DEFAULT;
+try { look = cleanLook(JSON.parse(localStorage.getItem("guideLook") || "null")); } catch (e) {}
+function personSvg(c) {
+  const skin = SKIN[c.skin], hair = HAIR_C[c.hairColor], cloth = CLOTH_C[c.color], dark = "#1c2140";
+  const shade = "rgba(0,0,0,.14)";
+  let back = "", top = "", face = "", hat = "", body = "", beard = "";
+  // שיער: מה שמאחורי הראש, ומה שמעליו
+  const fringe = '<path d="M35 50 Q33 21 60 21 Q87 21 85 50 Q80 33 60 33 Q40 33 35 50 Z" fill="' + hair + '"/>';
+  if (c.hair === "long") { back = '<path d="M33 46 Q31 20 60 20 Q89 20 87 46 L89 92 Q76 98 60 98 Q44 98 31 92 Z" fill="' + hair + '"/>'; top = fringe; }
+  else if (c.hair === "bob") { back = '<path d="M33 46 Q31 20 60 20 Q89 20 87 46 L88 70 Q60 80 32 70 Z" fill="' + hair + '"/>'; top = fringe; }
+  else if (c.hair === "tail") { back = '<circle cx="60" cy="17" r="9" fill="' + hair + '"/>'; top = fringe; }
+  else if (c.hair === "short") top = fringe;
+  else if (c.hair === "curly") top = [[40, 32], [49, 25], [60, 22], [71, 25], [80, 32], [36, 42], [84, 42]].map(p => '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="9" fill="' + hair + '"/>').join("");
+  // זקן
+  if (c.beard === "full") beard = '<path d="M37 54 Q38 80 60 80 Q82 80 83 54 Q78 66 60 65 Q42 66 37 54 Z" fill="' + hair + '"/>';
+  else if (c.beard === "stubble") beard = '<path d="M38 55 Q39 77 60 77 Q81 77 82 55 Q78 66 60 65 Q42 66 38 55 Z" fill="' + hair + '" opacity=".3"/>';
+  else if (c.beard === "mustache") beard = '<path d="M50 61 Q55 57 60 60 Q65 57 70 61 Q65 64 60 62 Q55 64 50 61 Z" fill="' + hair + '"/>';
+  // משקפיים
+  if (c.glasses === "round") face = '<g fill="none" stroke="' + dark + '" stroke-width="2"><circle cx="50" cy="50" r="7.5"/><circle cx="70" cy="50" r="7.5"/><path d="M57.500 50 h5"/></g>';
+  else if (c.glasses === "square") face = '<g fill="none" stroke="' + dark + '" stroke-width="2"><rect x="42" y="43.500" width="15" height="12" rx="2.500"/><rect x="63" y="43.500" width="15" height="12" rx="2.500"/><path d="M57 49 h6"/></g>';
+  // כובע
+  if (c.hat === "cap") hat = '<path d="M35 36 Q35 15 60 15 Q85 15 85 36 Z" fill="' + cloth + '"/><path d="M35 36 Q22 34 18 40 Q30 41 46 38 Z" fill="' + cloth + '"/><path d="M35 36 h50" stroke="' + shade + '" stroke-width="3"/>';
+  else if (c.hat === "beanie") hat = '<path d="M34 38 Q34 13 60 13 Q86 13 86 38 Z" fill="' + cloth + '"/><rect x="32" y="32" width="56" height="9" rx="4.500" fill="' + cloth + '"/><rect x="32" y="32" width="56" height="9" rx="4.500" fill="' + shade + '"/><circle cx="60" cy="11" r="5" fill="#fff"/>';
+  else if (c.hat === "grad") hat = '<path d="M60 8 L96 20 L60 32 L24 20 Z" fill="' + dark + '"/><path d="M42 25 v9 q18 8 36 0 v-9" fill="#2a3157"/><path d="M96 20 v14" stroke="#ffd166" stroke-width="2"/><circle cx="96" cy="36" r="3" fill="#ffd166"/>';
+  // בגדים
+  const torso = '<path d="M37 86 Q37 78 48 78 L72 78 Q83 78 83 86 L84 126 L36 126 Z" fill="' + cloth + '"/>';
+  if (c.clothes === "suit") body = torso + '<path d="M52 78 L60 100 L68 78 Z" fill="#fff"/><path d="M58 84 l2 -4 l2 4 l-1.500 14 l-1 0 Z" fill="#c0392b"/><path d="M52 78 L60 100 L50 96 L46 80 Z M68 78 L60 100 L70 96 L74 80 Z" fill="' + shade + '"/>';
+  else if (c.clothes === "hoodie") body = '<path d="M40 82 Q40 66 60 66 Q80 66 80 82 Z" fill="' + cloth + '"/><path d="M40 82 Q40 66 60 66 Q80 66 80 82 Z" fill="' + shade + '"/>' + torso + '<path d="M56 82 v12 M64 82 v12" stroke="#fff" stroke-width="1.500" stroke-linecap="round"/><path d="M46 108 h28 v10 h-28 Z" fill="' + shade + '"/>';
+  else body = torso + '<path d="M51 78 L60 88 L69 78 L66 76 L60 82 L54 76 Z" fill="#fff"/>';
+  const arm = (x, x2) => '<path d="M' + x + ' 87 L' + x2 + ' 113" stroke="' + cloth + '" stroke-width="10" stroke-linecap="round" fill="none"/><circle cx="' + x2 + '" cy="117" r="5.500" fill="' + skin + '"/>';
+  return '<ellipse cx="60" cy="146" rx="28" ry="4" fill="#000" opacity=".25"/><g class="bobbing">'
+    + '<path d="M46 124 v18 M74 124 v18" stroke="#2a3157" stroke-width="12" stroke-linecap="butt"/>'
+    + '<path d="M38 144 h14 M68 144 h14" stroke="' + dark + '" stroke-width="5" stroke-linecap="round"/>'
+    + '<g class="wing wingL">' + arm(39, 31) + '</g><g class="wing wingR">' + arm(81, 89) + '</g>'
+    + (c.hair === "long" ? '' : '') + '<g class="head">' + back + '</g>'
+    + body + '<g class="head">'
+    + '<rect x="54" y="68" width="12" height="12" rx="4" fill="' + skin + '"/><rect x="54" y="72" width="12" height="5" fill="' + shade + '"/>'
+    + '<circle cx="35" cy="52" r="4.500" fill="' + skin + '"/><circle cx="85" cy="52" r="4.500" fill="' + skin + '"/>'
+    + '<ellipse cx="60" cy="50" rx="25" ry="26" fill="' + skin + '"/>' + top + beard
+    + '<path d="M45 42 q5 -3 10 0 M65 42 q5 -3 10 0" stroke="' + hair + '" stroke-width="2.200" fill="none" stroke-linecap="round"/>'
+    + '<g class="eyes"><circle cx="50" cy="50" r="3.400" fill="' + dark + '"/><circle cx="70" cy="50" r="3.400" fill="' + dark + '"/><circle cx="51" cy="49" r="1" fill="#fff"/><circle cx="71" cy="49" r="1" fill="#fff"/></g>'
+    + '<g class="lids"><rect x="45" y="45" width="10" height="10" rx="4" fill="' + skin + '"/><rect x="65" y="45" width="10" height="10" rx="4" fill="' + skin + '"/></g>'
+    + '<path d="M59 54 q1.500 4 3 0" stroke="' + shade + '" stroke-width="2" fill="none" stroke-linecap="round"/>'
+    + '<path d="M53 64 Q60 69 67 64" stroke="#a8433f" stroke-width="2.200" fill="none" stroke-linecap="round"/>'
+    + '<ellipse class="mouth" cx="60" cy="66" rx="4.500" ry="1" fill="#7a2a2a"/>'
+    + face + hat + '</g></g>';
+}
+function lookSvg(c) { return c.type === "animal" ? OWL : personSvg(c); }
+function applyLook() {
+  guide.querySelector("svg").innerHTML = lookSvg(look);
+  guide.dataset.kind = look.type === "animal" ? "animal" : "human";
+  moveGuide();
+}
+function renderLook() {                              // אזור הבחירה שבמגירה
+  $("lookOn").checked = guideOn;
+  $("lookPreview").innerHTML = '<svg viewBox="0 0 120 150" xmlns="http://www.w3.org/2000/svg">' + lookSvg(look) + "</svg>";
+  const box = $("lookOptions"); box.textContent = "";
+  for (const key in LOOK) {
+    if (look.type === "animal" && key !== "type") continue;              // לחיה אין מה לעצב
+    if (key === "beard" && look.type !== "man") continue;
+    if (key === "hairColor" && look.hair === "bald" && (look.beard === "none" || look.type !== "man")) continue;
+    const def = LOOK[key];
+    add(box, "h4", "", def.name);
+    const row = add(box, "div", "opts");
+    const pick = v => { look = cleanLook(Object.assign({}, look, {[key]: v})); saveLook(); applyLook(); renderLook(); };
+    if (def.colors) def.colors.forEach((col, i) => {
+      const b = add(row, "button", "sw" + (look[key] === i ? " on" : ""), "");
+      b.style.background = col; b.title = def.name + " " + (i + 1); b.onclick = () => pick(i);
+    });
+    else Object.keys(def.vals).forEach(v => {
+      if (key === "hair" && look.type === "man" && (v === "long" || v === "bob" || v === "tail")) return;
+      if (key === "hair" && look.type === "woman" && v === "bald") return;
+      add(row, "button", look[key] === v ? "on" : "", def.vals[v]).onclick = () => pick(v);
+    });
+  }
+}
+function saveLook() { try { localStorage.setItem("guideLook", JSON.stringify(look)); } catch (e) {} }
+function setGuideOn(on) {
+  guideOn = on; document.body.classList.toggle("guided", on);
+  try { localStorage.setItem("guide", on ? "1" : "0"); } catch (e) {}
+  if (on) moveGuide(); else { guide.className = ""; guideTalk(false); }
+}
+$("lookOn").onchange = e => setGuideOn(e.target.checked);
 function moveGuide(hop) {
   if (!guideOn) return;
   const w = guide.offsetWidth, h = guide.offsetHeight, foot = document.querySelector("footer").getBoundingClientRect();
@@ -1009,7 +1163,7 @@ function moveGuide(hop) {
   }
   x = Math.max(2, Math.min(innerWidth - w - 2, x)); y = Math.max(2, Math.min(innerHeight - h - 2, y));
   guide.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px)";
-  guide.className = "on " + pose;
+  guide.className = "on " + (guide.dataset.kind || "animal") + " " + pose;
   const bubble = guide.querySelector(".say");
   bubble.textContent = say; bubble.classList.toggle("show", !!say);
   if (hop) { guide.classList.add("hop"); setTimeout(() => guide.classList.remove("hop"), 520); }
@@ -1223,11 +1377,23 @@ async function answer(body) {
   setState("idle", "תרגול");
 }
 $("again").onclick = restart;
-$("menu").onclick = () => {
-  if ($("agenda").classList.toggle("open")) document.querySelector("#steps li.cur")?.scrollIntoView({block: "center"});
-};
+// ---- סרגל הצד והמגירה
+const PANES = {plan: "מערך שיעור", look: "דמות המורה"};
+function openPane(name) {
+  const drawer = $("drawer");
+  const same = !name || (drawer.classList.contains("open") && $("pane-" + name).classList.contains("on"));
+  document.querySelectorAll("#rail button").forEach(b => b.classList.toggle("on", !same && b.dataset.pane === name));
+  if (same) { drawer.classList.remove("open"); drawer.setAttribute("aria-hidden", "true"); return; }
+  Object.keys(PANES).forEach(k => $("pane-" + k).classList.toggle("on", k === name));
+  $("drawerTitle").textContent = PANES[name];
+  drawer.classList.add("open"); drawer.setAttribute("aria-hidden", "false");
+  if (name === "plan") document.querySelector("#steps li.cur")?.scrollIntoView({block: "center"});
+  if (name === "look") renderLook();
+}
+document.querySelectorAll("#rail button").forEach(b => b.onclick = () => openPane(b.dataset.pane));
+$("drawerClose").onclick = () => openPane("");
 $("next").onclick = () => { if (state !== "thinking") goNext(); };
-$("stop").onclick = async () => { $("agenda").classList.remove("open"); setState("thinking", "סוגרת…"); loadStep(await day("stop")); };
+$("stop").onclick = async () => { openPane(""); setState("thinking", "סוגרת…"); loadStep(await day("stop")); };
 
 async function sendTurn(text, again) {
   stopListening(); stopSpeaking();
@@ -1440,9 +1606,7 @@ $("send").onclick = sendTyped;
 $("txt").addEventListener("keydown", e => { if (e.key === "Enter") sendTyped(); });
 $("go").onclick = async () => {
   handsFree = $("hands").checked && !!SR;
-  guideOn = $("withGuide").checked;
-  document.body.classList.toggle("guided", guideOn);
-  try { localStorage.setItem("guide", guideOn ? "1" : "0"); } catch (e) {}
+  applyLook(); setGuideOn($("withGuide").checked);
   if (!SR && !(navigator.mediaDevices && window.MediaRecorder))
     $("startErr").textContent = "הדפדפן הזה לא תומך במיקרופון. אפשר להקליד.";
   $("start").style.display = "none";
