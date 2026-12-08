@@ -35,8 +35,10 @@ MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפ
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 10                 # כרטיסיות וסיכום
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
-TEACH_MAX = 25                  # הסבר של יחידה אחת: תמלול ארוך הוא שיעור ארוך
-TEACH_CHARS = 900               # תווים של תמלול לדקת הסבר
+# זמן הסבר של יחידה, לפי מדידה של שיעורים חיים אמיתיים: גם יחידה קצרה לוקחת
+# כמה תורות (פתיחה, שאלות, המתנה לתשובה), ומעבר לזה הזמן גדל עם אורך התמלול.
+TEACH_MIN, TEACH_MAX = 6, 25
+TEACH_CHARS = 1500              # תווים של תמלול לכל דקה נוספת
 CALENDAR_AHEAD = 4              # כמה מפגשים קרובים נכתבים ליומן
 MAX_SESSIONS = 400
 COLOR_STUDY = "3"
@@ -271,7 +273,7 @@ def _block(day: str) -> None:
 
 def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
     teach = 0 if unit["kind"] == "booklet" else \
-        min(TEACH_MAX, max(3, len(unit["content"]) / TEACH_CHARS))
+        min(TEACH_MAX, TEACH_MIN + len(unit["content"]) / TEACH_CHARS)
     return max(3, round(teach + mcq * MCQ_MIN + opened * OPEN_MIN))
 
 
@@ -641,6 +643,8 @@ def steps(session: dict) -> list[dict]:
             per = practice / max(questions, 1)
             questions = max(1, int(unit["minutes"] / per))
             practice = round(questions * per)
+        if unit["kind"] == "booklet":                 # בלי המזהה הטכני של השיעור באתר
+            unit = {**unit, "title": re.sub(r"\s+—\s+[\w\-]+$", "", unit["title"])}
         if unit["kind"] != "booklet":
             out.append({"kind": "teach", "unit": uid, "label": "הסבר: " + unit["title"],
                         "minutes": max(3, min(TEACH_MAX, unit["minutes"] - practice))})

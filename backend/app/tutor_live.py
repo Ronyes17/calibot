@@ -79,7 +79,12 @@ LIVE_PROMPT = (
     "מה שאת כותבת יוקרא בקול: שפה מדוברת וחמה, בגוף שני, משפטים שלמים שנגמרים "
     "בנקודה. בלי Markdown, בלי רשימות, בלי סוגריים ובלי סימנים; מספרים ונוסחאות "
     "במילים.\n"
-    "היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים.\n"
+    "היצמדי לחומר הקורס שלמטה; אל תמציאי נתונים, נוסחאות או כללים. דוגמה "
+    "מספרית קחי מהחומר; רק כשאין בו דוגמה, תני אחת פשוטה משלך.\n"
+    "{pace}\n"
+    "אם החומר הוא פתרון של שאלה (שאלת תרגול או שאלה מבחינה): בתור הראשון הציגי "
+    "את השאלה עצמה עם כל הנתונים שלה ושאלי את רון איך היה ניגש אליה; אחר כך "
+    "פתרי אותה צעד אחר צעד כמו בחומר, והסבירי בכל צעד למה עושים אותו.\n"
     "החומר הוא תמלול של הרצאה, ועלולות להיות בו שגיאות תמלול של מונחים (למשל "
     "'עצה' במקום 'היצע', 'תיצרוכת' במקום 'תצרוכת'): אמרי תמיד את המונח המקצועי "
     "הנכון.\n"
@@ -191,6 +196,16 @@ def sentences(text: str) -> list[str]:
     return parts + ([current] if current else [])
 
 
+def _pace(context: str) -> str:
+    """
+    כמה תורות החומר מצדיק. בלי זה שיעור על תמלול של שלוש דקות נמתח לעשרה
+    תורות, עם דוגמאות שלא מופיעות בחומר.
+    """
+    turns = max(2, min(10, round(len(context) / 1500) + 1))
+    return (f"אורך השיעור לפי אורך החומר: החומר הזה מתאים לכ-{turns} תורות. אל תמתחי "
+            "אותו ואל תוסיפי נושאים שלא מופיעים בו; ואם יש בו יותר, אל תדלגי.")
+
+
 def _dialogue(history: list) -> str:
     """
     כל השיחה של השיעור, ולא רק סופה: ניקול צריכה לדעת מה כבר לימדה כדי להמשיך
@@ -242,7 +257,7 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     reply = await tutor._llm(LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
         context=live["context"][:MAX_CONTEXT], dialogue=_dialogue(history),
-        visual=tutor_teach.VISUAL_RULES), max_tokens=4000)
+        pace=_pace(live["context"]), visual=tutor_teach.VISUAL_RULES), max_tokens=4000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply

@@ -144,9 +144,9 @@ def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
     a, b = sessions()
     assert (a["day"], b["day"]) == ("2026-12-06", "2026-12-09")      # ראשון, רביעי
     assert json.loads(a["units"]) == ids[:3] and json.loads(b["units"]) == ids[3:]
-    assert a["minutes"] == 99 <= ts.settings()["net"]
+    assert a["minutes"] == 108 <= ts.settings()["net"]
     text = ts.plan_text()
-    assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-99 דק')" in text
+    assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-108 דק')" in text
     assert "כלכלה: 2 מפגשים, סיום משוער 09/12/26" in text and "✅" in text
     # יחידה שכל השאלות שלה כבר תורגלו לא מתוכננת שוב
     for q in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
