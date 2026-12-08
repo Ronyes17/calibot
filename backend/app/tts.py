@@ -35,6 +35,53 @@ GEMINI_TTS_STYLE = os.getenv(
     "דברי בעברית, בטון חם, טבעי ושיחתי, כמו עוזרת אישית שמדברת עם חבר:")
 
 
+PCM_RATE = 24000
+TAIL_GAP_MS, TAIL_BURST_MS = 150, 300
+TAIL_KEEP_MS = 60
+SILENT_RMS = 104                # ‎-50dB מתחת לעוצמה המרבית
+
+
+def trim_tail(pcm: bytes, rate: int = PCM_RATE) -> bytes:
+    """
+    מודל הקול מסיים כל הקלטה ברעש: אחרי המילה האחרונה באה שתיקה של כרבע שנייה,
+    ואחריה פרץ רעש חזק וקצר (כ-170 אלפיות שנייה, זהה בין הקלטות). זה הרעש
+    שנשמע בסוף כל קטע ובכל תפר בין קטעים. כאן הוא נחתך.
+
+    נחתך רק מה שנראה כך בדיוק: קטע קצר בסוף, אחרי שתיקה ברורה, שהוא רועש
+    (הרבה חציות אפס) או בעוצמה מרבית. מילה אחרונה אמיתית אחרי הפסקה לא נחתכת.
+    """
+    import array
+    import math
+    win = rate // 100                                 # 10 אלפיות שנייה
+    look = min(len(pcm) // 2, int(rate * 1.5))
+    if look < win * 40:
+        return pcm
+    tail = array.array("h")
+    tail.frombytes(pcm[len(pcm) - look * 2:])
+    wins = [tail[i:i + win] for i in range(0, len(tail) - win + 1, win)]
+    loud = [math.sqrt(sum(v * v for v in w) / win) >= SILENT_RMS for w in wins]
+    end = len(wins) - 1
+    while end >= 0 and not loud[end]:
+        end -= 1
+    start = end
+    while start >= 0 and loud[start]:
+        start -= 1
+    gap = start
+    while gap >= 0 and not loud[gap]:
+        gap -= 1
+    burst_ms, gap_ms = (end - start) * 10, (start - gap) * 10
+    if end < 0 or gap < 0 or burst_ms > TAIL_BURST_MS or gap_ms < TAIL_GAP_MS:
+        return pcm
+    burst = [v for w in wins[start + 1:end + 1] for v in w]
+    crossings = sum((burst[i] >= 0) != (burst[i - 1] >= 0) for i in range(1, len(burst)))
+    noisy = crossings / 2 / (len(burst) / rate) >= 3300
+    clipped = max(abs(v) for v in burst) >= 32000
+    if not (noisy or clipped):
+        return pcm
+    keep = (len(pcm) // 2 - look) + (gap + 1) * win + rate * TAIL_KEEP_MS // 1000
+    return pcm[:keep * 2]
+
+
 async def gemini_pcm(text: str, style: Optional[str] = None,
                      timeout: float = 30.0) -> Optional[bytes]:
     """PCM 24kHz מונו מ-Gemini TTS. None כשהוא לא מוגדר או נכשל."""
@@ -62,7 +109,7 @@ async def gemini_pcm(text: str, style: Optional[str] = None,
             logger.warning("Gemini TTS %s: %s", resp.status_code, resp.text[:300])
             return None
         part = resp.json()["candidates"][0]["content"]["parts"][0]
-        return base64.b64decode(part["inlineData"]["data"])
+        return trim_tail(base64.b64decode(part["inlineData"]["data"]))
     except Exception as exc:
         logger.warning("Gemini TTS נכשל: %s", exc)
         return None
