@@ -526,3 +526,37 @@ def test_questions_about_the_plan_size_are_answered_from_the_plan(fresh):
     assert not ts.is_plan_request("כמה זה 5 כפול 4")
     text = ts.plan_text()
     assert re.search(r"כלכלה: \d+ מפגשים \(כ-\d+ שעות לימוד\), סיום משוער", text)
+
+
+def test_day_split_by_stated_times_or_equally(fresh):
+    course(n_units=6, exam="economics")
+    course(n_units=6, exam="accounting")
+    course(n_units=4, exam="finance")
+    # זמנים לכל קורס: היום מתחלק לפי היחס ביניהם, בסדר הקורסים
+    reply = ts.set_schedule("ימי לימוד ראשון ושלישי 16:00-20:00, שעתיים כלכלה, שעה חשבונאות ושעה מימון")
+    s = ts.settings()
+    assert s["split"] == 3 and s["weighted"] and s["blocks"] == [106, 52, 52]   # 210 דק' נטו ביחס 2:1:1
+    assert "כלכלה 106 דק'" in reply and "חשבונאות 52 דק'" in reply
+    assert ts.slot_window(datetime(2026, 12, 6).date(), 2)[0].strftime("%H:%M") == "19:08"
+    assert ts.slot_window(datetime(2026, 12, 6).date(), 2)[1].strftime("%H:%M") == "20:00"
+    # שעות שבועיות: אותו יחס
+    ts.set_schedule("6 שעות שבועיות כלכלה, 5 חשבונאות ו-5 מימון")
+    s = ts.settings()
+    assert s["blocks"] == [80, 65, 65] and s["split"] == 3 and f"{s['end']:%H:%M}" == "20:00"
+    # זמנים בלי שעות ליום: אורך היום הוא הסכום
+    ts.set_schedule("שעה וחצי כלכלה ושעה חשבונאות")
+    s = ts.settings()
+    assert f"{s['start']:%H:%M}-{s['end']:%H:%M}" == "16:00-18:45" and s["blocks"] == [90, 60]
+    # המפגשים נבנים לפי החלק של כל קורס
+    run(ts.refresh())
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' ORDER BY day, slot")
+    first = [r for r in rows if r["day"] == rows[0]["day"]]
+    assert [r["exam"] for r in first] == ["economics", "accounting"]
+    assert first[0]["minutes"] <= s["nets"][0] and first[1]["minutes"] <= s["nets"][1] < s["nets"][0]
+    # בלי זמנים: חלוקה שווה
+    ts.set_schedule("16:00-20:00, שלושה קורסים בכל יום, חלוקה שווה")
+    s = ts.settings()
+    assert s["split"] == 3 and not s["weighted"] and len(set(s["blocks"])) == 1
+    assert ts.is_schedule_request("6 שעות שבועיות כלכלה, 5 חשבונאות ו-5 מימון")
+    assert ts.is_schedule_request("חלוקה שווה בין הקורסים")
+    assert not ts.is_schedule_request("מה ההבדל בין כלכלה לחשבונאות")
