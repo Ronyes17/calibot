@@ -439,7 +439,16 @@ def _targets() -> list[dict]:
     return [e for e in tutor.exams(only_active=True) if e["target"]]
 
 
+def has_sessions() -> bool:
+    """יש תוכנית מפגשים: היא התוכנית, והיעד היומי של שאלות כבר לא רלוונטי."""
+    return bool(tutor._one("SELECT 1 AS x FROM tutor_plan_sessions "
+                           "WHERE state IN ('planned', 'active') LIMIT 1"))
+
+
 def plan_text() -> str:
+    if has_sessions():                                # הלימוד מתנהל במפגשים: הם התוכנית
+        from app import tutor_sessions
+        return tutor_sessions.plan_text()
     lines = ["🗓 תוכנית הלימודים"]
     total_new = total_due = 0
     waiting = []
@@ -487,6 +496,17 @@ def plan_text() -> str:
 
 def today_target_line() -> str:
     """לבריף הבוקר."""
+    if has_sessions():                                # המפגש של היום, לא יעד של שאלות
+        from app import tutor_sessions
+        today = tutor._today()
+        rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state IN ('planned', 'active') "
+                           "ORDER BY day, slot")
+        mine = [r for r in rows if r["day"] == today.isoformat()]
+        if mine:
+            start = tutor_sessions.slot_window(today, mine[0]["slot"])[0]
+            more = f" ועוד {len(mine) - 1}" if len(mine) > 1 else ""
+            return f"היום מפגש ב-{start:%H:%M}: {mine[0]['title']}{more}"
+        return f"המפגש הבא: {tutor_sessions._day_label(rows[0]['day'])} · {rows[0]['title']}"
     new = due = 0
     for exam in _targets():
         p = plan(exam)
@@ -587,6 +607,9 @@ async def study_sim(exam: str = "") -> str:
 
 
 async def study_plan() -> str:
+    if has_sessions():
+        from app import tutor_sessions
+        return await tutor_sessions.show_plan(tutor._owner)
     return plan_text()
 
 
@@ -600,9 +623,11 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return await start_sim(chat_id, t)
     if "מוכנות" in t or re.search(r"כמה אני מוכן|מה הציון הצפוי", t):
         return readiness_text(t)
-    if ("תוכנית" in t or "תכנית" in t) and "לימוד" in t:
-        return plan_text()
-    if re.search(r"(מה|מהו) היעד|יעד (להיום|יומי|היום)", t):
+    if (("תוכנית" in t or "תכנית" in t) and "לימוד" in t) or \
+            re.search(r"(מה|מהו) היעד|יעד (להיום|יומי|היום)", t):
+        if has_sessions():
+            from app import tutor_sessions
+            return await tutor_sessions.show_plan(chat_id, tutor.resolve_exam(t))
         return plan_text()
     return None
 
@@ -621,8 +646,9 @@ TOOLS = [
         "exam": tutor._EXAM,
     }),
     tutor._fn("study_plan", (
-        "תוכנית הלימודים: יעד יומי לכל בחינת יעד, מחושב מתאריך הבחינה, מול הקצב "
-        "בפועל. 'מה היעד להיום', 'אני עומד בקצב?', 'אספיק שלוש בחינות?'.")),
+        "תוכנית הלימודים: המפגשים הקרובים, וכמה מפגשים ושעות נשארו בכל קורס ומתי הוא "
+        "מסתיים ביחס לבחינה. 'מה היעד להיום', 'אני עומד בקצב?', 'אספיק שלוש בחינות?'. "
+        "מספרי מפגשים, שעות ותאריכי סיום נלקחים רק מכאן, לא מהערכה.")),
     tutor._fn("study_readiness", (
         "מדד מוכנות: ציון צפוי לכל בחינה, דיוק, כיסוי ושיעורים חלשים. "
         "'כמה אני מוכן', 'מה הציון הצפוי שלי'."), {
