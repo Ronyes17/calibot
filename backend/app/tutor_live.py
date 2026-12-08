@@ -177,7 +177,7 @@ def _draw(visual: Optional[tuple]) -> Optional[dict]:
         except Exception:
             pass
     vid = secrets.token_urlsafe(12)
-    _keep(_visuals, vid, png, 60)
+    _keep(_visuals, vid, png, 240)                    # כמה המחשות בכל תור
     return {"id": vid, "caption": caption[:400]}
 
 
@@ -207,6 +207,105 @@ def sentences(text: str) -> list[str]:
             else:
                 current = f"{current} {piece}".strip()
     return parts + ([current] if current else [])
+
+
+# הלוח של השיעור החי: כמה המחשות בתור, כל אחת במקום בדיבור שבו היא נכנסת
+BOARD_RULES = (
+    "הלוח חי ומשתנה תוך כדי הדיבור שלך. בכל תור שלבי שתיים עד ארבע המחשות, כל "
+    "אחת בשורה נפרדת בדיוק במקום בטקסט שבו את מתחילה לדבר עליה: [המחשה] ואחריה "
+    "JSON. הלוח מתחלף כשהדיבור מגיע לנקודה הזאת.\n"
+    "- ההמחשה הראשונה באה מיד אחרי משפט הפתיחה של התור, כדי שהלוח לא יהיה ריק "
+    "בזמן שאת מסבירה. חובה לפחות המחשה אחת בכל תור שיש בו הסבר.\n"
+    "- בני את הלוח בהדרגה, כמו מורה שמציירת: הראשונה מציגה את הבסיס (הצירים "
+    "והעקומה, או הטבלה עם השורה הראשונה), וכל המחשה אחריה היא אותה המחשה עם "
+    "תוספת: נקודה שסומנה, עקומה שזזה (הקודמת dashed), עוד שורה או עוד שלב. "
+    "אותה כותרת ואותם מספרים לאורך התור.\n"
+    "- כשעוברים לרעיון אחר באמצע התור, אפשר להחליף להמחשה מסוג אחר.\n"
+    "המבנה של כל המחשה, אחד משלושת הסוגים:\n"
+)
+
+
+def _board_rules() -> str:
+    from app import tutor_teach
+    return BOARD_RULES + tutor_teach.VISUAL_TYPES
+
+MARK = "\u2063"                 # תו בלתי נראה שמסמן בטקסט איפה המחשה נכנסת
+MAX_VISUALS = 4
+
+FALLBACK_PROMPT = (
+    "לפניך קטע מהסבר של מורה בשיעור בנושא {topic}. כתבי המחשה חזותית אחת ללוח "
+    "שמראה את עיקר ההסבר, עם אותם מספרים. החזירי JSON בלבד, אחד משלושת הסוגים:\n"
+    "{types}\n\nההסבר:\n{text}"
+)
+
+
+def split_visuals(reply: str) -> tuple[str, list]:
+    """
+    מוציא מהתשובה את כל ההמחשות ומשאיר במקום כל אחת סימן בלתי נראה. מחזיר
+    (טקסט עם סימנים, [(סוג, מפרט), ...] לפי הסדר). JSON שאינו המחשה תקינה
+    נמחק בלי להשאיר סימן.
+    """
+    from app import tutor_chart, tutor_teach
+    out, visuals, rest = "", [], reply
+    for _ in range(12):                               # תקרה, נגד תשובה משובשת
+        tags = [(rest.find(t), t) for t in tutor_teach._VISUAL_TAGS if t in rest]
+        m = re.search(r'\{\s*"(type|title|columns|rows|curves|steps)"', rest)
+        tag_at, tag = min(tags) if tags else (-1, "")
+        bare = m.start() if m else -1
+        if tag_at < 0 and bare < 0:
+            break
+        at = tag_at if tag_at >= 0 and (bare < 0 or tag_at <= bare) else bare
+        span = tutor_teach._json_span(rest, at)
+        tagged = at == tag_at
+        if span is None or (tagged and rest[at + len(tag):span[0]].strip()):
+            # תג בלי JSON צמוד (מורידים רק את התג), או JSON קטוע (מורידים עד הסוף)
+            if tagged and (span is not None or "{" not in rest[at:]):
+                out, rest = out + rest[:at], rest[at + len(tag):]
+                continue
+            out, rest = out + rest[:at], ""
+            break
+        try:
+            visual = tutor_chart.clean_visual(tutor._parse_json(rest[span[0]:span[1]]))
+        except Exception:                             # מבנה משובש: בלי המחשה, השיעור ממשיך
+            visual = None
+        out += rest[:at].rstrip()
+        if visual and len(visuals) < MAX_VISUALS:
+            visuals.append(visual)
+            out += f" {MARK} "
+        else:
+            out += " "
+        rest = rest[span[1]:]
+    out += rest
+    for tag in tutor_teach._VISUAL_TAGS:
+        out = out.replace(tag, "")
+    return out, visuals
+
+
+def lay_out(marked: str) -> tuple[str, list, list]:
+    """
+    טקסט עם סימנים -> (טקסט נקי, קטעי הקראה, [(קטע, מקום יחסי בקטע), ...] לכל
+    סימן לפי הסדר). המקום היחסי קובע מתי בזמן ההקראה ההמחשה עולה ללוח.
+    """
+    parts, cues = [], []
+    for i, part in enumerate(sentences(marked)):
+        bare = part.replace(MARK, "")
+        clean = re.sub(r"\s+", " ", bare).strip()
+        seen = 0
+        for piece in part.split(MARK)[:-1]:
+            seen += len(piece)
+            cues.append((i, round(min(1.0, seen / max(1, len(bare))), 3)))
+        parts.append(clean)
+    text = re.sub(r"[ \t]+", " ", marked.replace(MARK, "")).strip()
+    text = re.sub(r" *\n *", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text), parts, cues
+
+
+async def _fallback_visual(topic: str, text: str) -> Optional[tuple]:
+    """התור הגיע בלי המחשה: מבקשים אחת בנפרד, כדי שהלוח לא יישאר ריק."""
+    from app import tutor_chart, tutor_teach
+    raw = await tutor._llm(FALLBACK_PROMPT.format(
+        topic=topic, types=tutor_teach.VISUAL_TYPES, text=text[:3000]), max_tokens=1500)
+    return tutor_chart.clean_visual(tutor._parse_json(raw)) if raw else None
 
 
 def _pace(context: str) -> str:
@@ -270,24 +369,39 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     reply = await tutor._llm(LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
         context=live["context"][:MAX_CONTEXT], dialogue=_dialogue(history),
-        pace=_pace(live["context"]), visual=tutor_teach.VISUAL_RULES), max_tokens=4000)
+        pace=_pace(live["context"]), visual=_board_rules()), max_tokens=6000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply
     taught = sum(1 for h in history if h["r"] == "t")
     if done and taught < EARLY_TURNS and len(live["context"]) > LONG_CONTEXT:
         done = False                                  # סיום מוקדם מדי: יש עוד חומר ללמד
-    text, visual = tutor_teach._split_visual(reply.replace("[סוף]", ""))
-    text = re.sub(r"[*_#`]", "", text).strip()
+    marked, visuals = split_visuals(reply.replace("[סוף]", ""))
+    text, parts, cues = lay_out(re.sub(r"[*_#`]", "", marked))
     if not text:
         return {"error": "busy"}
+    if not visuals and len(text) > 300 and not done:  # הסבר בלי לוח: מבקשים המחשה אחת בנפרד
+        extra = await _fallback_visual(live["topic"], text)
+        if extra:
+            visuals, cues = [extra], [(0, 0.0)]
     history.append({"r": "t", "x": text})
-    drawn = _draw(visual)
+    # ההמחשות לפי סדר ההופעה, כל אחת עם הקטע והמקום בו שבהם היא עולה ללוח
+    board = []
+    for visual, (part, at) in zip(visuals, cues):
+        drawn = _draw(visual)
+        if drawn:
+            board.append({**drawn, "part": part, "at": at})
+    if board:
+        board[0]["at"] = 0.0 if board[0]["part"] == 0 else board[0]["at"]   # הראשונה: מתחילת התור
+        board[0]["part"] = 0
+    last = {"id": board[-1]["id"], "caption": board[-1]["caption"]} if board else None
     tutor._exec("UPDATE tutor_live SET history = ?, turns = turns + 1, done = ?, "
                 "board = COALESCE(?, board) WHERE token = ?",
                 (json.dumps(history[-60:], ensure_ascii=False), int(done),
-                 json.dumps(drawn, ensure_ascii=False) if drawn else None, token))
-    return {"text": text, "parts": sentences(text), "visual": drawn, "done": done}
+                 json.dumps(last, ensure_ascii=False) if last else None, token))
+    return {"text": text, "parts": parts, "visual": last, "done": done,
+            "visuals": [{"id": b["id"], "caption": b.get("caption", ""),
+                         "part": b["part"], "at": b["at"]} for b in board]}
 
 
 # ================================================================ קול
@@ -816,12 +930,12 @@ function setState(s, label) {
   $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
   document.body.classList.toggle("noboard", mode !== "teach" && !teachDone);   // בתרגול ובהפסקה הלוח מפנה מקום
 }
-function bubble(cls, text, parts) {
+function bubble(cls, text, parts, cues) {
   const d = document.createElement("div");
   d.className = "m " + cls; d.textContent = text;
-  if (cls === "t" && parts && parts.length) {        // כל הסבר אפשר לשמוע שוב
+  if (cls === "t" && parts && parts.length) {        // כל הסבר אפשר לשמוע שוב, עם הלוח שלו
     const b = document.createElement("button");
-    b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts);
+    b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts, cues, d);
     d.appendChild(b);
   }
   talk.appendChild(d);
@@ -829,11 +943,11 @@ function bubble(cls, text, parts) {
   if (cls === "t") talk.scrollTop = Math.max(0, d.offsetTop - talk.offsetTop - 6); else talk.scrollTop = talk.scrollHeight;
   return d;
 }
-async function replay(parts) {
+async function replay(parts, cues, el) {
   if (state === "thinking") return;
   const prev = state, label = pill.textContent;
   stopListening(); stopSpeaking();
-  await speak(parts);
+  await speak(parts, cues, el);
   if (state === "idle" && (prev === "done" || mode !== "teach")) setState(prev === "done" ? "done" : "idle", label);
 }
 async function restart() {
@@ -1031,12 +1145,14 @@ async function sendTurn(text, again) {
   spoke = playToken + 1;                             // המזהה שההקראה של התור הזה תקבל
   if (j.resumed && j.history) {                      // חזרה לדף: כל השיחה, ולא רק הסוף
     j.history.slice(0, -1).forEach(h => bubble(h.r === "t" ? "t" : "s", h.x, h.parts));
-    bubble("t", j.text, j.parts); showVisual(j.visual);
-    if (!j.done) await speak(j.parts || [j.text]);   // שיעור שהסתיים לא מוקרא שוב מהסוף
+    const el = bubble("t", j.text, j.parts); showVisual(j.visual);
+    if (!j.done) await speak(j.parts || [j.text], null, el);   // שיעור שהסתיים לא מוקרא שוב מהסוף
     else spoke = playToken;
   } else {
-    bubble("t", j.text, j.parts); showVisual(j.visual);
-    await speak(j.parts || [j.text]);
+    const cues = j.visuals && j.visuals.length ? j.visuals : null;
+    const el = bubble("t", j.text, j.parts, cues);
+    if (!cues) showVisual(j.visual);
+    await speak(j.parts || [j.text], cues, el);
   }
   if (g !== gen) return;                             // בינתיים עברנו שלב
   const cut = playToken !== spoke;                   // נקטעה (✋, "לשמוע שוב"): מי שקטע ממשיך משם
@@ -1061,9 +1177,27 @@ function fetchAudio(text, again) {
   return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => URL.createObjectURL(b))
     .catch(() => again ? null : fetchAudio(text, true));        // ניסיון שני, שלא ידולג קטע באמצע
 }
-async function speak(parts) {
+async function speak(parts, cues, el) {
   const mine = ++playToken;
   setState("speaking");
+  // הלוח מתחלף תוך כדי הדיבור: כל המחשה עולה כשההקראה מגיעה למקום שלה בטקסט
+  const pending = (cues || []).slice();
+  const due = (i, frac) => {
+    while (pending.length && (pending[0].part < i || (pending[0].part === i && pending[0].at <= frac + 0.02)))
+      showVisual(pending.shift());
+  };
+  const flush = () => { if (pending.length) showVisual(pending[pending.length - 1]); pending.length = 0; };
+  // והטקסט נגלל יחד עם הדיבור, כדי שהמשפט שנאמר עכשיו יהיה על המסך
+  const total = parts.reduce((n, p) => n + p.length, 0) || 1;
+  let before = 0;
+  const follow = (i, frac) => {
+    if (!el || !el.isConnected) return;
+    const room = el.offsetHeight - talk.clientHeight * 0.55;
+    if (room <= 0) return;
+    const at = (before + frac * parts[i].length) / total;
+    talk.scrollTop = Math.max(0, el.offsetTop - talk.offsetTop - 6 + at * room);
+  };
+  due(0, 0);
   if (handsFree && mode === "teach" && !teachDone) startListening(true);   // קטיעה בדיבור: רק בזמן הסבר
   // כל הקטעים מוזמנים מראש (עד שלושה במקביל), כדי שלא תהיה שתיקה בין קטע לקטע
   const urls = [];
@@ -1071,17 +1205,25 @@ async function speak(parts) {
   for (let i = 0; i < parts.length; i++) {
     order(i); order(i + 1); order(i + 2);
     const url = await urls[i];
-    if (mine !== playToken) return;                  // נקטעה
-    if (!url) continue;                              // בלי קול: הכתוביות נשארות
+    if (mine !== playToken) { flush(); return; }     // נקטעה: הלוח מציג את המצב הסופי של התור
+    due(i, 0);
+    if (!url) { due(i, 1); before += parts[i].length; continue; }   // בלי קול: הכתוביות נשארות
     await new Promise(done => {
-      const finish = () => { audioEl.onended = audioEl.onerror = audioEl.onpause = null; URL.revokeObjectURL(url); done(); };
+      const finish = () => { audioEl.onended = audioEl.onerror = audioEl.onpause = audioEl.ontimeupdate = null; URL.revokeObjectURL(url); done(); };
       audioEl.onended = audioEl.onerror = audioEl.onpause = finish;
+      audioEl.ontimeupdate = () => {
+        if (mine !== playToken || !audioEl.duration) return;
+        const frac = Math.min(1, audioEl.currentTime / audioEl.duration);
+        due(i, frac); follow(i, frac);
+      };
       audioEl.src = url; playing = true;
       audioEl.play().catch(finish);
     });
     playing = false;
-    if (mine !== playToken) return;
+    if (mine !== playToken) { flush(); return; }
+    due(i, 1); before += parts[i].length;
   }
+  flush();
   if (mine === playToken && state === "speaking") setState("idle");
 }
 function stopSpeaking() {
