@@ -202,6 +202,9 @@ def render(spec: dict) -> tuple[bytes, list[str]]:
 
     xs = [p[0] for c in spec["curves"] for p in c["points"]] + [m["x"] for m in spec["marks"]]
     ys = [p[1] for c in spec["curves"] for p in c["points"]] + [m["y"] for m in spec["marks"]]
+    # תרשים שנבנה בשלבים: הצירים נקבעים לפי התרשים המלא, כדי שלא יקפצו משלב לשלב
+    extent = spec.get("extent") or {}
+    xs, ys = xs + list(extent.get("xs") or []), ys + list(extent.get("ys") or [])
     x0, x1 = min(0.0, min(xs)), max(xs)
     y0, y1 = min(0.0, min(ys)), max(ys)
     x1 += (x1 - x0) * 0.08 or 1.0

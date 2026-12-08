@@ -231,6 +231,7 @@ def _board_rules() -> str:
 
 MARK = "\u2063"                 # תו בלתי נראה שמסמן בטקסט איפה המחשה נכנסת
 MAX_VISUALS = 4
+MAX_BOARD = 6                   # תמונות לוח בתור אחד, כולל שלבי הבנייה
 
 FALLBACK_PROMPT = (
     "לפניך קטע מהסבר של מורה בשיעור בנושא {topic}. כתבי המחשה חזותית אחת ללוח "
@@ -279,6 +280,64 @@ def split_visuals(reply: str) -> tuple[str, list]:
     for tag in tutor_teach._VISUAL_TAGS:
         out = out.replace(tag, "")
     return out, visuals
+
+
+def stages(visual: tuple) -> list[tuple]:
+    """
+    בונה המחשה אחת בשלבים, כמו מורה שמציירת: קודם העקומה הראשונה, אחר כך
+    השנייה, ובסוף הנקודות המסומנות; טבלה ותרשים זרימה מתמלאים שורה-שורה.
+    המודל מצרף בדרך כלל המחשה אחת לתור, וכך הלוח בכל זאת משתנה תוך כדי ההסבר.
+    """
+    kind, spec = visual
+    out = []
+    if kind == "chart":
+        curves, marks = spec["curves"], spec["marks"]
+        xs = [p[0] for c in curves for p in c["points"]] + [m["x"] for m in marks]
+        ys = [p[1] for c in curves for p in c["points"]] + [m["y"] for m in marks]
+        extent = {"xs": [min(xs), max(xs)], "ys": [min(ys), max(ys)]}
+        steps = ([(curves[:1], [])] if len(curves) > 1 else []) \
+            + ([(curves, [])] if marks else []) + [(curves, marks)]
+        out = [(kind, {**spec, "curves": c, "marks": m, "extent": extent}) for c, m in steps]
+    elif kind in ("table", "flow"):
+        key = "rows" if kind == "table" else "steps"
+        items = spec[key]
+        low = 1 if kind == "table" else 2             # תרשים זרימה צריך לפחות שני שלבים
+        cuts = sorted({max(low, -(-len(items) * k // 3)) for k in (1, 2, 3)})
+        out = [(kind, {**spec, key: items[:n]}) for n in cuts] if len(items) >= 3 else []
+    return out or [visual]
+
+
+def spread(visuals: list, cues: list, parts: list) -> list:
+    """
+    [(המחשה, קטע, מקום יחסי)] לכל תמונת לוח בתור. כל המחשה מתפרקת לשלבי
+    הבנייה שלה, והם מתפזרים בין המקום שבו היא נכנסת לבין ההמחשה הבאה.
+    """
+    lengths = [max(1, len(p)) for p in parts] or [1]
+    total = sum(lengths)
+
+    def to_flat(part: int, at: float) -> float:
+        part = min(part, len(lengths) - 1)
+        return (sum(lengths[:part]) + at * lengths[part]) / total
+
+    def to_cue(flat: float) -> tuple[int, float]:
+        seen = 0
+        for i, n in enumerate(lengths):
+            if flat * total <= seen + n or i == len(lengths) - 1:
+                return i, round(min(1.0, max(0.0, (flat * total - seen) / n)), 3)
+            seen += n
+        return len(lengths) - 1, 1.0
+
+    starts = [to_flat(part, at) for part, at in cues]
+    if starts:
+        starts[0] = 0.0                               # הלוח מתמלא מתחילת התור
+    out = []
+    for i, visual in enumerate(visuals[:len(starts)]):
+        steps = stages(visual) if len(visuals) <= 2 else [visual]
+        end = starts[i + 1] if i + 1 < len(starts) else 0.9
+        span = max(0.0, end - starts[i])
+        for k, step in enumerate(steps):
+            out.append((step, *to_cue(starts[i] + span * k / len(steps))))
+    return out[:MAX_BOARD]
 
 
 def lay_out(marked: str) -> tuple[str, list, list]:
@@ -388,13 +447,10 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     history.append({"r": "t", "x": text})
     # ההמחשות לפי סדר ההופעה, כל אחת עם הקטע והמקום בו שבהם היא עולה ללוח
     board = []
-    for visual, (part, at) in zip(visuals, cues):
+    for visual, part, at in spread(visuals, cues, parts):
         drawn = _draw(visual)
         if drawn:
             board.append({**drawn, "part": part, "at": at})
-    if board:
-        board[0]["at"] = 0.0 if board[0]["part"] == 0 else board[0]["at"]   # הראשונה: מתחילת התור
-        board[0]["part"] = 0
     last = {"id": board[-1]["id"], "caption": board[-1]["caption"]} if board else None
     tutor._exec("UPDATE tutor_live SET history = ?, turns = turns + 1, done = ?, "
                 "board = COALESCE(?, board) WHERE token = ?",
