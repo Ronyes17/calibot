@@ -991,6 +991,31 @@ body{padding-right:var(--rail)}
 #drawer ol{margin:8px 0;padding:0 18px 0 0;font-size:.9rem;line-height:1.7;color:var(--dim)}
 #drawer li.cur{color:var(--ink);font-weight:600}#drawer li.past{text-decoration:line-through;opacity:.6}
 #drawer .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#drawer .hint{color:var(--dim);font-size:.82rem;margin:8px 0 6px}
+#drawer .box{white-space:pre-wrap;line-height:1.5;background:#12162b;border-radius:10px;padding:10px;margin-top:8px;font-size:.92rem}
+#drawer .box:empty{display:none}
+#drawer textarea,#drawer input[type=text],#drawer input:not([type]){width:100%;background:#12162b;color:var(--ink);border:1px solid #2a3157;border-radius:10px;padding:8px 10px;font:inherit;margin-top:6px}
+#drawer .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+#drawer .acts button{padding:7px 12px;font-size:.88rem;background:#2a3157}
+#drawer .acts button.main{background:var(--acc);color:#fff}
+#drawer .list .item{background:#12162b;border-radius:10px;padding:9px 11px;margin-top:6px;font-size:.9rem;line-height:1.45}
+#drawer .list .item small{display:block;color:var(--dim);font-size:.78rem;margin-top:3px}
+#drawer .list .item .acts{margin-top:6px}
+#drawer .list .item .x{float:left;background:none;color:var(--dim);padding:0 6px;font-size:1rem}
+#drawer .tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
+#drawer .tabs button{padding:6px 10px;font-size:.85rem;background:#2a3157}
+#drawer .tabs button.on{background:var(--acc);color:#fff}
+#drawer .f{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:.88rem}
+#drawer .f input{width:46%;margin:0;text-align:left;direction:ltr}
+#drawer .rng{display:block;margin:10px 0;color:var(--dim);font-size:.9rem}
+#drawer .rng input{width:100%;margin-top:4px}
+#drawer .bar{height:8px;background:#2a3157;border-radius:4px;overflow:hidden;margin:4px 0 2px}
+#drawer .bar i{display:block;height:100%;background:var(--acc)}
+#drawer .bar i.ok{background:#2aa876}#drawer .bar i.bad{background:#e05a5a}
+#drawer .kv{display:flex;justify-content:space-between;color:var(--dim);font-size:.82rem}
+#sketch{width:100%;height:auto;background:#fff;border-radius:10px;margin-top:8px;touch-action:none;cursor:crosshair}
+#drawer .pen{border:2px solid transparent}#drawer .pen.on{border-color:#fff}
+#drawer .formula{direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;background:#0f1324;padding:4px 8px;border-radius:6px;margin:4px 0;display:inline-block}
 #lookPreview{height:150px;display:flex;justify-content:center;align-items:flex-end;background:#12162b;border-radius:14px;margin-bottom:10px}
 #lookPreview svg{height:140px;width:auto;overflow:visible}
 #lookPreview .lids{display:none}
@@ -1103,6 +1128,16 @@ body.guided #cap{padding-left:112px;min-height:46px}
 <header><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
 <nav id="rail" aria-label="סרגל צד">
   <button data-pane="plan" class="dayonly" title="מערך שיעור"><i>📋</i><span>מערך שיעור</span></button>
+  <button data-pane="notes" title="מחברת"><i>📓</i><span>מחברת</span></button>
+  <button data-pane="calc" title="מחשבון פיננסי"><i>🧮</i><span>מחשבון</span></button>
+  <button data-pane="formulas" title="דף נוסחאות"><i>📐</i><span>נוסחאות</span></button>
+  <button data-pane="sketch" title="לוח ציור"><i>✍️</i><span>ציור</span></button>
+  <button data-pane="progress" title="התקדמות"><i>📊</i><span>התקדמות</span></button>
+  <button data-pane="mistakes" title="יומן טעויות"><i>📒</i><span>טעויות</span></button>
+  <button data-pane="upcoming" title="המפגשים הבאים"><i>📅</i><span>מפגשים</span></button>
+  <button data-pane="marks" title="סימניות"><i>🔖</i><span>סימניות</span></button>
+  <button data-pane="ask" title="חיפוש בחומר"><i>🔍</i><span>חיפוש</span></button>
+  <button data-pane="voice" title="הגדרות קול"><i>🎚️</i><span>קול</span></button>
   <button data-pane="look" title="דמות המורה"><i>🧑‍🏫</i><span>דמות</span></button>
 </nav>
 <aside id="drawer" aria-hidden="true">
@@ -1110,6 +1145,54 @@ body.guided #cap{padding-left:112px;min-height:46px}
   <section id="pane-plan">
     <div class="row"><b id="blockTitle"></b><button id="stop">⏸ מספיק להיום</button></div>
     <ol id="steps"></ol>
+  </section>
+  <section id="pane-notes">
+    <div class="hint" id="notesTopic"></div>
+    <div id="notesList"></div>
+    <textarea id="noteText" rows="3" placeholder="רשימה קצרה… (Ctrl+Enter לשמירה)"></textarea>
+    <div class="acts"><button id="noteAdd" class="main">שמור</button><button id="notesSum">סכמי את הרשימות</button></div>
+    <div id="notesSummary" class="box"></div>
+    <div class="hint">רשימות של יחידות אחרות</div><div id="notesUnits" class="list"></div>
+  </section>
+  <section id="pane-calc">
+    <div class="tabs" id="calcTabs"></div>
+    <div id="calcForm"></div>
+    <div id="calcOut" class="box"></div>
+  </section>
+  <section id="pane-formulas">
+    <input id="formulaQ" placeholder="חיפוש נוסחה…">
+    <label class="sw"><input type="checkbox" id="formulaMine" checked> רק הקורס הנוכחי</label>
+    <div id="formulaList" class="list"></div>
+  </section>
+  <section id="pane-sketch">
+    <div class="hint">ציירו על הלוח מה שאתם מבינים, וניקול תבדוק.</div>
+    <div class="acts"><button data-pen="#1c2140" class="pen on">שחור</button><button data-pen="#2f6df6" class="pen">כחול</button><button data-pen="#e05a5a" class="pen">אדום</button><button id="sketchClear">נקה</button></div>
+    <canvas id="sketch" width="640" height="420"></canvas>
+    <input id="sketchSaid" placeholder="מה ציירת? (לא חובה)">
+    <div class="acts"><button id="sketchSend" class="main">בדקי את הציור</button></div>
+    <div id="sketchOut" class="box"></div>
+  </section>
+  <section id="pane-progress"><div id="progressBody"></div></section>
+  <section id="pane-mistakes">
+    <label class="sw"><input type="checkbox" id="mistakesMine" checked> רק הקורס הנוכחי</label>
+    <div id="mistakesList" class="list"></div>
+  </section>
+  <section id="pane-upcoming"><div id="upcomingBody"></div></section>
+  <section id="pane-marks">
+    <div class="acts" id="markNow"></div>
+    <div id="marksList" class="list"></div>
+  </section>
+  <section id="pane-ask">
+    <textarea id="askQ" rows="2" placeholder="שאלה על החומר… (Enter לשליחה)"></textarea>
+    <div class="acts"><button id="askSend" class="main">חפשי בחומר</button></div>
+    <div id="askOut" class="box"></div>
+    <div class="hint">ניקול עונה רק מתוך החומר שנקלט, ומציינת באיזו יחידה זה מופיע.</div>
+  </section>
+  <section id="pane-voice">
+    <label class="rng">מהירות דיבור <span id="rateVal">1.0</span><input type="range" id="rate" min="0.7" max="1.4" step="0.05" value="1"></label>
+    <label class="rng">עוצמה <span id="volVal">100%</span><input type="range" id="vol" min="0.2" max="1" step="0.05" value="1"></label>
+    <label class="sw"><input type="checkbox" id="autoListen" checked> אחרי שהיא מסיימת לדבר, להקשיב לבד</label>
+    <div class="hint">המהירות משנה את הקצב בלי לשנות את גובה הקול. הבחירה נשמרת בדפדפן.</div>
   </section>
   <section id="pane-look">
     <div id="lookPreview"></div>
@@ -1509,8 +1592,11 @@ async function nextQuestion() {
     const c = card(j.asked ? "סיימת את שאלות השלב" : "אין שאלות שמחכות לשלב הזה");
     action(c, "לשלב הבא ◀", goNext, true); return;
   }
-  const q = j.q; curQ = q;
-  const c = card("שאלה " + j.n + " מתוך עד " + j.of + (q.topic ? " · " + q.topic : ""));
+  showQuestion(j.q, "שאלה " + j.n + " מתוך עד " + j.of);
+}
+function showQuestion(q, head) {                    // שאלה על המסך: מהתרגול, או 'תרגל שוב' מיומן הטעויות
+  stopListening(); stopSpeaking(); curQ = q;
+  const c = card(head + (q.topic ? " · " + q.topic : ""));
   add(c, "div", "stem", q.stem);
   q.card = c;
   if (q.options) {
@@ -1522,7 +1608,7 @@ async function nextQuestion() {
   } else {
     mode = "open"; setState("idle", "שאלה פתוחה");
     add(c, "div", "hd", "כתוב את התשובה למטה ושלח. אפשר גם לדלג.");
-    q.skip = action(c, "דלג על השאלה", nextQuestion);
+    q.skip = action(c, "דלג על השאלה", q.retry ? backToLesson : nextQuestion);
   }
 }
 async function answer(body) {
@@ -1531,10 +1617,10 @@ async function answer(body) {
   (q.buttons || []).forEach(b => b.disabled = true); if (q.skip) q.skip.disabled = true;
   if (body.text) bubble("s", body.text);
   const was = mode; mode = "wait"; setState("thinking", "בודקת…");
-  const j = await day("answer", Object.assign({id: q.id}, body));
+  const j = await (q.retry ? tool : day)("answer", Object.assign({id: q.id}, body));
   if (j.error) {
     bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
-    if (j.error === "stale") { nextQuestion(); return; }
+    if (j.error === "stale") { q.retry ? backToLesson() : nextQuestion(); return; }
     curQ = q; mode = was; (q.buttons || []).forEach(b => b.disabled = false); if (q.skip) q.skip.disabled = false;
     setState("idle"); return;
   }
@@ -1547,13 +1633,31 @@ async function answer(body) {
   if (j.feedback) add(c, "div", "fb", j.feedback);
   add(c, "div", "hd", "🔁 השאלה תחזור " + j.back + ".");
   const acts = add(c, "div", "acts");
-  action(acts, "שאלה נוספת", nextQuestion, true);
-  action(acts, "לשלב הבא ◀", goNext);
+  if (q.retry) { action(acts, "חזרה לשיעור", backToLesson, true); action(acts, "עוד טעות לתרגל", () => openPane("mistakes")); }
+  else { action(acts, "שאלה נוספת", nextQuestion, true); action(acts, "לשלב הבא ◀", goNext); }
   setState("idle", "תרגול");
+}
+async function backToLesson() {                      // אחרי תרגול חוזר מהסרגל: חזרה למקום בשיעור
+  if (DAY) { loadStep(await day("state")); return; }
+  mode = "teach"; setState("idle");
 }
 $("again").onclick = restart;
 // ---- סרגל הצד והמגירה
-const PANES = {plan: "מערך שיעור", look: "דמות המורה"};
+const PANES = {plan: "מערך שיעור", notes: "מחברת", calc: "מחשבון פיננסי", formulas: "דף נוסחאות", sketch: "לוח ציור",
+               progress: "התקדמות", mistakes: "יומן טעויות", upcoming: "המפגשים הבאים", marks: "סימניות",
+               ask: "חיפוש בחומר", voice: "הגדרות קול", look: "דמות המורה"};
+const PANE_OPEN = {notes: loadNotes, formulas: loadFormulas, progress: loadProgress, mistakes: loadMistakes,
+                   upcoming: loadUpcoming, marks: loadMarks, sketch: initSketch, calc: initCalc};
+async function tool(op, extra) {
+  try { return await (await api("lesson/tool", Object.assign({t: T, op}, extra || {}))).json(); }
+  catch (e) { return {error: "net"}; }
+}
+function errText(e) { return e === "net" ? "החיבור נכשל. נסה שוב." : e === "empty" ? "אין מה לשלוח." : e === "full" ? "המחברת של היחידה מלאה." : e === "limit" ? "הגעת למכסת הבדיקות לשעה הזאת." : (ERR[e] || "משהו השתבש."); }
+function item(parent, text, small) {
+  const d = add(parent, "div", "item", text);
+  if (small) add(d, "small", "", small);
+  return d;
+}
 function openPane(name) {
   const drawer = $("drawer");
   const same = !name || (drawer.classList.contains("open") && $("pane-" + name).classList.contains("on"));
@@ -1564,7 +1668,214 @@ function openPane(name) {
   drawer.classList.add("open"); drawer.setAttribute("aria-hidden", "false");
   if (name === "plan") document.querySelector("#steps li.cur")?.scrollIntoView({block: "center"});
   if (name === "look") renderLook();
+  if (PANE_OPEN[name]) PANE_OPEN[name]();
 }
+
+// ---- מחברת
+async function loadNotes() { renderNotes(await tool("notes")); }
+function renderNotes(j) {
+  if (j.error) { $("notesTopic").textContent = errText(j.error); return; }
+  $("notesTopic").textContent = j.topic ? "רשימות על: " + j.topic : "רשימות כלליות";
+  const list = $("notesList"); list.textContent = "";
+  j.notes.forEach(n => {
+    const d = item(list, n.text, n.at.replace("T", " "));
+    const x = add(d, "button", "x", "✕"); x.title = "מחיקה";
+    x.onclick = async () => renderNotes(await tool("note_del", {id: n.id}));
+  });
+  const units = $("notesUnits"); units.textContent = "";
+  j.units.filter(u => u.unit !== j.unit).forEach(u => item(units, u.title, u.n + " רשימות"));
+}
+async function saveNote() {
+  const text = $("noteText").value.trim(); if (!text) return;
+  const j = await tool("note_add", {text});
+  if (j.error) { $("notesSummary").textContent = errText(j.error); return; }
+  $("noteText").value = ""; renderNotes(j);
+}
+$("noteAdd").onclick = saveNote;
+$("noteText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) saveNote(); });
+$("notesSum").onclick = async () => {
+  $("notesSummary").textContent = "מסכמת…";
+  const j = await tool("notes_sum");
+  $("notesSummary").textContent = j.error ? errText(j.error) : j.summary;
+};
+
+// ---- מחשבון פיננסי: הכול בדף, בלי שרת
+const CALC = {
+  fv: {name: "ערך עתידי", fields: [["pv", "סכום היום (PV)"], ["r", "ריבית לתקופה %"], ["n", "מספר תקופות"]],
+       run: v => ["FV = " + fmt(v.pv * Math.pow(1 + v.r / 100, v.n)), "PV × (1 + r)ⁿ"]},
+  pv: {name: "ערך נוכחי", fields: [["fv", "סכום עתידי (FV)"], ["r", "ריבית לתקופה %"], ["n", "מספר תקופות"]],
+       run: v => ["PV = " + fmt(v.fv / Math.pow(1 + v.r / 100, v.n)), "FV ÷ (1 + r)ⁿ"]},
+  pvfa: {name: "ערך נוכחי של סדרה", fields: [["pmt", "תשלום תקופתי"], ["r", "ריבית לתקופה %"], ["n", "מספר תשלומים"]],
+         run: v => { const i = v.r / 100; const f = i ? (1 - Math.pow(1 + i, -v.n)) / i : v.n; return ["PV = " + fmt(v.pmt * f), "מקדם מענ״ס: " + f.toFixed(4)]; }},
+  fvfa: {name: "ערך עתידי של סדרה", fields: [["pmt", "תשלום תקופתי"], ["r", "ריבית לתקופה %"], ["n", "מספר תשלומים"]],
+         run: v => { const i = v.r / 100; const f = i ? (Math.pow(1 + i, v.n) - 1) / i : v.n; return ["FV = " + fmt(v.pmt * f), "מקדם מעע״ס: " + f.toFixed(4)]; }},
+  pmt: {name: "תשלום להלוואה", fields: [["pv", "סכום ההלוואה"], ["r", "ריבית לתקופה %"], ["n", "מספר תשלומים"]],
+        run: v => { const i = v.r / 100; const p = i ? v.pv * i / (1 - Math.pow(1 + i, -v.n)) : v.pv / v.n; return ["תשלום = " + fmt(p), "סך התשלומים: " + fmt(p * v.n) + " · ריבית כוללת: " + fmt(p * v.n - v.pv)]; }},
+  eff: {name: "ריבית אפקטיבית", fields: [["r", "ריבית נקובה שנתית %"], ["m", "מספר חיובים בשנה"]],
+        run: v => ["אפקטיבית = " + (100 * (Math.pow(1 + v.r / 100 / v.m, v.m) - 1)).toFixed(4) + "%", "(1 + r/m)ᵐ − 1"]},
+  npv: {name: "NPV", fields: [["r", "שיעור היוון %"], ["c0", "השקעה היום (שלילי)"], ["cf", "תזרימים, מופרדים בפסיק"]], text: ["cf"],
+        run: v => { const i = v.r / 100; const cfs = String(v.cf).split(/[,\s]+/).filter(Boolean).map(Number); let npv = v.c0; cfs.forEach((c, k) => npv += c / Math.pow(1 + i, k + 1)); return ["NPV = " + fmt(npv), npv > 0 ? "חיובי: הפרויקט כדאי לפי שיעור ההיוון הזה" : "לא חיובי: לא כדאי לפי שיעור ההיוון הזה"]; }},
+  irr: {name: "IRR", fields: [["c0", "השקעה היום (שלילי)"], ["cf", "תזרימים, מופרדים בפסיק"]], text: ["cf"],
+        run: v => { const cfs = [Number(v.c0)].concat(String(v.cf).split(/[,\s]+/).filter(Boolean).map(Number)); const f = r => cfs.reduce((s, c, k) => s + c / Math.pow(1 + r, k), 0); let lo = -0.99, hi = 10; if (f(lo) * f(hi) > 0) return ["אין פתרון בטווח", "בדוק את הסימנים של התזרימים"]; for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2; (f(lo) * f(mid) <= 0) ? hi = mid : lo = mid; } return ["IRR = " + (100 * (lo + hi) / 2).toFixed(3) + "%", "השיעור שבו NPV = 0"]; }},
+};
+function fmt(x) { return isFinite(x) ? x.toLocaleString("he-IL", {maximumFractionDigits: 2}) : "—"; }
+let calcKind = "fv";
+function initCalc() {
+  const tabs = $("calcTabs");
+  if (!tabs.children.length) Object.keys(CALC).forEach(k => { const b = add(tabs, "button", k === calcKind ? "on" : "", CALC[k].name); b.onclick = () => { calcKind = k; initCalc(); }; });
+  tabs.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", Object.keys(CALC)[i] === calcKind));
+  const form = $("calcForm"); form.textContent = ""; $("calcOut").textContent = "";
+  const def = CALC[calcKind];
+  def.fields.forEach(([key, label]) => {
+    const row = add(form, "label", "f", label);
+    const inp = add(row, "input", ""); inp.dataset.key = key; inp.inputMode = "decimal";
+    inp.addEventListener("input", runCalc);
+  });
+  const note = add(form, "div", "hint", "ריבית לתקופה: אם התשלומים חודשיים, ריבית שנתית חלקי 12. התוצאה מתעדכנת תוך כדי הקלדה.");
+}
+function runCalc() {
+  const v = {}; let ok = true;
+  $("calcForm").querySelectorAll("input").forEach(i => {
+    const text = i.value.trim(); if (!text) ok = false;
+    v[i.dataset.key] = (CALC[calcKind].text || []).includes(i.dataset.key) ? text : Number(text.replace(/,/g, ""));
+    if (typeof v[i.dataset.key] === "number" && !isFinite(v[i.dataset.key])) ok = false;
+  });
+  if (!ok) { $("calcOut").textContent = ""; return; }
+  try { const [a, b] = CALC[calcKind].run(v); $("calcOut").textContent = a + "\n" + b; } catch (e) { $("calcOut").textContent = "בדוק את הנתונים."; }
+}
+
+// ---- דף נוסחאות
+let formulaTimer = null;
+async function loadFormulas() {
+  const j = await tool("formulas", {q: $("formulaQ").value, mine: $("formulaMine").checked});
+  const list = $("formulaList"); list.textContent = "";
+  if (j.error) { item(list, errText(j.error)); return; }
+  if (!j.formulas.length) { item(list, j.total ? "אין נוסחה שמתאימה לחיפוש." : "דף הנוסחאות עוד לא נבנה. בטלגרם: 'דף נוסחאות'."); return; }
+  j.formulas.forEach(f => {
+    const d = item(list, f.name, [f.use, f.unit].filter(Boolean).join(" · "));
+    const code = document.createElement("div"); code.className = "formula"; code.textContent = f.formula; d.insertBefore(code, d.querySelector("small"));
+    if (f.example) add(d, "small", "", "דוגמה: " + f.example);
+  });
+}
+$("formulaQ").addEventListener("input", () => { clearTimeout(formulaTimer); formulaTimer = setTimeout(loadFormulas, 250); });
+$("formulaMine").onchange = loadFormulas;
+
+// ---- לוח ציור
+let sketchReady = false, pen = "#1c2140", drawing = false, drewAnything = false;
+function initSketch() {
+  if (sketchReady) return; sketchReady = true;
+  const cv = $("sketch"), ctx = cv.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.addEventListener("pointerdown", e => { drawing = true; drewAnything = true; cv.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); });
+  cv.addEventListener("pointermove", e => { if (!drawing) return; ctx.strokeStyle = pen; ctx.lineWidth = 3; ctx.lineTo(...pos(e)); ctx.stroke(); });
+  cv.addEventListener("pointerup", () => drawing = false); cv.addEventListener("pointercancel", () => drawing = false);
+  document.querySelectorAll("#pane-sketch .pen").forEach(b => b.onclick = () => { pen = b.dataset.pen; document.querySelectorAll("#pane-sketch .pen").forEach(x => x.classList.toggle("on", x === b)); });
+  $("sketchClear").onclick = () => { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); drewAnything = false; $("sketchOut").textContent = ""; };
+  $("sketchSend").onclick = async () => {
+    if (!drewAnything) { $("sketchOut").textContent = "הלוח ריק."; return; }
+    $("sketchOut").textContent = "ניקול מסתכלת על הציור…"; $("sketchSend").disabled = true;
+    const j = await tool("sketch", {png: cv.toDataURL("image/png"), said: $("sketchSaid").value});
+    $("sketchSend").disabled = false;
+    $("sketchOut").textContent = j.error ? errText(j.error) : j.feedback;
+  };
+}
+
+// ---- התקדמות
+async function loadProgress() {
+  const j = await tool("progress"), body = $("progressBody"); body.textContent = "";
+  if (j.error) { body.textContent = errText(j.error); return; }
+  if (j.streak) add(body, "div", "hint", "🔥 " + j.streak + " ימי לימוד ברצף");
+  j.exams.forEach(e => {
+    const d = add(body, "div", "item"); add(d, "b", "", e.name);
+    if (e.days_left != null) add(d, "small", "", "הבחינה בעוד " + e.days_left + " ימים" + (e.estimated ? " (הערכה)" : ""));
+    const pct = e.units ? Math.round(100 * e.learned / e.units) : 0;
+    add(d, "div", "kv").append(span("נלמד במפגשים"), span(e.learned + " / " + e.units + " יחידות · " + pct + "%"));
+    add(add(d, "div", "bar"), "i", "").style.width = pct + "%";
+    if (e.accuracy != null) {
+      add(d, "div", "kv").append(span("דיוק בתרגול"), span(e.accuracy + "% · " + e.seen + " נענו · " + e.due + " לחזרה היום"));
+      add(add(d, "div", "bar"), "i", e.accuracy >= 70 ? "ok" : "bad").style.width = e.accuracy + "%";
+    }
+    if (e.lessons.length) { add(d, "small", "", "לפי שיעור (מהחלש לחזק):"); e.lessons.forEach(l => add(d, "small", "", l.ok + "% · " + l.name + " (" + l.n + ")")); }
+  });
+  if (!j.exams.length) add(body, "div", "hint", "אין עדיין נתונים.");
+}
+function span(t) { const s = document.createElement("span"); s.textContent = t; return s; }
+
+// ---- יומן טעויות
+async function loadMistakes() {
+  const j = await tool("mistakes", {mine: $("mistakesMine").checked}), list = $("mistakesList"); list.textContent = "";
+  if (j.error) { item(list, errText(j.error)); return; }
+  if (!j.mistakes.length) { item(list, "אין טעויות פתוחות. 💪"); return; }
+  add(list, "div", "hint", j.total + " שאלות שהתשובה האחרונה עליהן הייתה שגויה");
+  j.mistakes.forEach(m => {
+    const d = item(list, m.stem, [m.exam, m.lesson, m.at].filter(Boolean).join(" · "));
+    if (m.explanation) { const det = add(d, "details", ""); add(det, "summary", "", "ההסבר"); add(det, "div", "", m.explanation); }
+    const acts = add(d, "div", "acts");
+    add(acts, "button", "main", "תרגל שוב").onclick = async () => {
+      const r = await tool("mistake_q", {id: m.id});
+      if (r.error) { item(list, errText(r.error)); return; }
+      openPane(""); r.q.retry = true; showQuestion(r.q, "תרגול חוזר");
+    };
+  });
+}
+$("mistakesMine").onchange = loadMistakes;
+
+// ---- המפגשים הבאים
+async function loadUpcoming() {
+  const j = await tool("upcoming"), body = $("upcomingBody"); body.textContent = "";
+  if (j.error) { body.textContent = errText(j.error); return; }
+  add(body, "div", "hint", j.schedule);
+  j.exams.forEach(e => {
+    const fin = e.finish ? e.finish.split("-").reverse().slice(0, 2).join("/") : "—";
+    const ex = e.exam_day ? e.exam_day.split("-").reverse().slice(0, 2).join("/") + (e.estimated ? " (הערכה)" : "") : "—";
+    item(body, (e.ok ? "✅ " : "⚠️ ") + e.name, "סיום הלימוד: " + fin + " · הבחינה: " + ex);
+  });
+  add(body, "div", "hint", "המפגשים הקרובים");
+  j.sessions.forEach(s => item(body, (s.active ? "▶ " : "") + s.label + " " + s.time + " · " + s.title, "כ-" + s.minutes + " דק' לימוד"));
+  if (!j.sessions.length) item(body, "אין מפגשים מתוכננים.");
+}
+
+// ---- סימניות
+async function loadMarks() { renderMarks(await tool("marks")); }
+function renderMarks(j) {
+  const now = $("markNow"), list = $("marksList"); now.textContent = ""; list.textContent = "";
+  if (j.error) { item(list, errText(j.error)); return; }
+  if (j.unit) add(now, "button", j.unitMarked ? "main" : "", (j.unitMarked ? "🔖 היחידה מסומנת" : "🔖 לחזור ליחידה הזאת")).onclick = async () => renderMarks(await tool("mark", {kind: "unit", id: j.unit}));
+  if (j.question) add(now, "button", j.questionMarked ? "main" : "", (j.questionMarked ? "🔖 השאלה מסומנת" : "🔖 לחזור לשאלה הזאת")).onclick = async () => renderMarks(await tool("mark", {kind: "question", id: j.question}));
+  if (!j.bookmarks.length) { item(list, "אין סימניות. 'לחזור לזה' מסמן את היחידה או השאלה שעל המסך."); return; }
+  j.bookmarks.forEach(b => {
+    const d = item(list, (b.kind === "unit" ? "📘 " : "❓ ") + b.title, [b.note, b.at].filter(Boolean).join(" · "));
+    const x = add(d, "button", "x", "✕"); x.title = "הסרה";
+    x.onclick = async () => renderMarks(await tool("mark", {kind: b.kind, id: b.ref}));
+  });
+}
+
+// ---- חיפוש בחומר
+async function askNow() {
+  const q = $("askQ").value.trim(); if (!q) return;
+  $("askOut").textContent = "מחפשת בחומר…"; $("askSend").disabled = true;
+  const j = await tool("ask", {q});
+  $("askSend").disabled = false;
+  $("askOut").textContent = j.error ? errText(j.error) : j.answer + (j.sources && j.sources.length ? "\n\nמקורות: " + j.sources.join(" · ") : "");
+}
+$("askSend").onclick = askNow;
+$("askQ").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askNow(); } });
+
+// ---- הגדרות קול
+const voicePrefs = (() => { try { return JSON.parse(localStorage.getItem("voice") || "{}"); } catch (e) { return {}; } })();
+function applyVoice() {
+  const rate = Math.min(1.4, Math.max(0.7, Number(voicePrefs.rate) || 1)), vol = Math.min(1, Math.max(0.2, Number(voicePrefs.vol) || 1));
+  // טעינת קטע חדש מאפסת את המהירות לברירת המחדל, אז גם היא נקבעת
+  audioEl.defaultPlaybackRate = rate; audioEl.playbackRate = rate; audioEl.preservesPitch = true; audioEl.volume = vol;
+  $("rate").value = rate; $("rateVal").textContent = rate.toFixed(2).replace(/0$/, ""); $("vol").value = vol; $("volVal").textContent = Math.round(vol * 100) + "%";
+  $("autoListen").checked = voicePrefs.autoListen !== false;
+  try { localStorage.setItem("voice", JSON.stringify(voicePrefs)); } catch (e) {}
+}
+$("rate").oninput = e => { voicePrefs.rate = Number(e.target.value); applyVoice(); };
+$("vol").oninput = e => { voicePrefs.vol = Number(e.target.value); applyVoice(); };
+$("autoListen").onchange = e => { voicePrefs.autoListen = e.target.checked; applyVoice(); };
+applyVoice();
 document.querySelectorAll("#rail button").forEach(b => b.onclick = () => openPane(b.dataset.pane));
 $("drawerClose").onclick = () => openPane("");
 $("next").onclick = () => { if (state !== "thinking") goNext(); };
@@ -1611,6 +1922,7 @@ async function sendTurn(text, again) {
   }
   if (cut || (state !== "speaking" && state !== "idle")) return;   // נקטעה: כבר מקשיבים או חושבים
   barge = false;
+  if (voicePrefs.autoListen === false && !rec) { setState("idle", "תורך"); return; }   // הגדרות קול: בלי הקשבה אוטומטית
   if (rec) setState("listening"); else startListening();
 }
 
@@ -1659,6 +1971,7 @@ async function speak(parts, cues, el) {
         due(i, frac); follow(i, frac);
       };
       audioEl.src = url; playing = true;
+      audioEl.playbackRate = audioEl.defaultPlaybackRate || 1;
       audioEl.onplaying = () => guideTalk(true);
       audioEl.play().catch(finish);
     });

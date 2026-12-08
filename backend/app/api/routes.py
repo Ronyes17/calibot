@@ -280,6 +280,17 @@ async def lesson_turn(payload: dict):
                                  restart=payload.get("restart") is True)
 
 
+@router.post("/lesson/tool")
+async def lesson_tool(payload: dict):
+    """כלי הסרגל של אזור הלמידה: מחברת, סימניות, התקדמות, טעויות, נוסחאות, חיפוש, ציור."""
+    from fastapi.responses import JSONResponse
+    from app import tutor_live, tutor_tools
+    live = tutor_live.room(str(payload.get("t") or ""))
+    if live is None:
+        return JSONResponse({"error": "expired"}, status_code=404)
+    return await tutor_tools.op(live, payload)
+
+
 @router.post("/lesson/day")
 async def lesson_day(payload: dict):
     from fastapi.responses import JSONResponse
