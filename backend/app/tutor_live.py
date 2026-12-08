@@ -1040,6 +1040,27 @@ body.guided #cap{padding-left:112px;min-height:46px}
 #guide.happy .wingR{transform:rotate(-50deg) translate(6px,-4px)}
 #guide.hop .bobbing{animation:hop .5s ease-out}
 @keyframes hop{0%,100%{transform:translateY(0)}40%{transform:translateY(-16px)}}
+/* שפת גוף בזמן הדיבור: מחוות שמתחלפות כל כמה שניות. ברירת המחדל היא הצבעה על הלוח. */
+#guide.speaking.g-point .wingR,#guide.speaking.g-both .wingR,#guide.speaking.g-open .wingR,#guide.speaking.g-nod .wingR{animation:none}
+#guide.speaking.g-point .wingR{animation:point 2.6s ease-in-out infinite}
+@keyframes point{0%,100%{transform:rotate(-58deg) translate(6px,-4px)}50%{transform:rotate(-66deg) translate(7px,-7px)}}
+#guide.human.speaking.g-point .wingR{animation:pointH 2.6s ease-in-out infinite}
+@keyframes pointH{0%,100%{transform:rotate(-128deg)}50%{transform:rotate(-136deg)}}
+#guide.speaking.g-both .wingL{transform:rotate(36deg) translate(-6px,-4px);animation:talkL 1.6s ease-in-out infinite}
+#guide.speaking.g-both .wingR{transform:rotate(-36deg) translate(6px,-4px);animation:talkR 1.6s ease-in-out infinite}
+@keyframes talkL{0%,100%{transform:rotate(36deg) translate(-6px,-4px)}50%{transform:rotate(26deg) translate(-4px,-2px)}}
+@keyframes talkR{0%,100%{transform:rotate(-36deg) translate(6px,-4px)}50%{transform:rotate(-26deg) translate(4px,-2px)}}
+#guide.human.speaking.g-both .wingL{animation:talkLH 1.6s ease-in-out infinite}#guide.human.speaking.g-both .wingR{animation:talkRH 1.6s ease-in-out infinite}
+@keyframes talkLH{0%,100%{transform:rotate(110deg)}50%{transform:rotate(95deg)}}
+@keyframes talkRH{0%,100%{transform:rotate(-110deg)}50%{transform:rotate(-95deg)}}
+#guide.speaking.g-open .wingR{animation:openR 2.2s ease-in-out infinite}
+@keyframes openR{0%,100%{transform:rotate(-30deg) translate(4px,0)}50%{transform:rotate(-20deg) translate(2px,2px)}}
+#guide.human.speaking.g-open .wingR{animation:openRH 2.2s ease-in-out infinite}
+@keyframes openRH{0%,100%{transform:rotate(-80deg)}50%{transform:rotate(-65deg)}}
+#guide.speaking.g-nod .head{animation:nod 1.9s ease-in-out infinite}
+@keyframes nod{0%,100%{transform:rotate(0)}30%{transform:rotate(4deg)}70%{transform:rotate(-3deg)}}
+#guide.speaking.g-sway .bobbing{animation:sway 2.8s ease-in-out infinite}
+@keyframes sway{0%,100%{transform:translate(0,0) rotate(0)}25%{transform:translate(-3px,-2px) rotate(-2deg)}75%{transform:translate(3px,-2px) rotate(2deg)}}
 #guide .say{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:#fff;color:#1c2140;border-radius:12px;padding:3px 9px;font-size:.8rem;white-space:nowrap;opacity:0;transition:opacity .3s}
 #guide .say.show{opacity:1}
 @media (prefers-reduced-motion:reduce){#guide,#guide *{animation:none!important;transition:none!important}}
@@ -1277,13 +1298,29 @@ function moveGuide(hop) {
   }
   x = Math.max(2, Math.min(innerWidth - w - 2, x)); y = Math.max(2, Math.min(innerHeight - h - 2, y));
   guide.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px)";
-  guide.className = "on " + (guide.dataset.kind || "animal") + " " + pose;
+  guide.className = "on " + (guide.dataset.kind || "animal") + " " + pose + (pose === "speaking" && gesture ? " " + gesture : "");
   const bubble = guide.querySelector(".say");
   bubble.textContent = say; bubble.classList.toggle("show", !!say);
   if (hop) { guide.classList.add("hop"); setTimeout(() => guide.classList.remove("hop"), 520); }
 }
+// שפת גוף: בזמן דיבור ארוך הדמות מחליפה מחווה כל כמה שניות, במקום לקפוא במקום
+const GESTURES = ["g-point", "g-both", "g-open", "g-nod", "g-sway", "g-point"];
+let gestureTimer = null, gesture = "";
+function gestureLoop(on) {
+  clearTimeout(gestureTimer); gestureTimer = null;
+  guide.classList.remove(...GESTURES); gesture = "";
+  if (!on || !guideOn) return;
+  const next = () => {
+    const pool = GESTURES.filter(g => g !== gesture);
+    gesture = pool[Math.floor(Math.random() * pool.length)];
+    guide.classList.remove(...GESTURES); guide.classList.add(gesture);
+    gestureTimer = setTimeout(next, 3200 + Math.random() * 2800);
+  };
+  next();
+}
 function guideTalk(on) {                             // תנועת פה: נפתח ונסגר בקצב של הברות
   clearInterval(mouth); mouth = null;
+  gestureLoop(on);
   if (!guideOn || !on) { guide.style.setProperty("--open", 0); return; }
   let wide = false;
   mouth = setInterval(() => {
