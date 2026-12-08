@@ -526,3 +526,42 @@ def test_speech_part_fades_in_and_out(monkeypatch):
     end = loud[-1]
     assert abs(v[end + int(rate * 0.1)]) < 800                       # אחרי היציאה: שקט, בלי נקישה
     assert max(abs(x) for x in v[end + int(rate * 0.12):]) < 800
+
+
+STEPS = ('{"type": "chart", "title": "ביקוש", "x": {"label": "Q", "name": "כמות"}, '
+         '"y": {"label": "P", "name": "מחיר"}, "curves": [{"label": "D", "name": "ביקוש", '
+         '"points": [[0, 10], [10, 0]]}]%s}')
+STEP1 = STEPS % ""
+STEP2 = STEPS % ', "marks": [{"x": 5, "y": 5, "label": "A", "name": "נקודה"}]'
+LINE = "זה משפט הסבר מלא על הרעיון הזה ועל ההיגיון שלו. "
+
+
+def test_the_board_changes_during_the_turn(fresh, monkeypatch):
+    reply = ("היום נלמד על עקומת הביקוש ועל מה שהיא מראה לנו.\n[המחשה] " + STEP1 + "\n"
+             + LINE * 8 + "\n[המחשה] " + STEP2 + "\n" + LINE * 8 + "\n\nהאם זה ברור?")
+    script(monkeypatch, [reply])
+    token = tutor_live.create_room(1, "ביקוש", "חומר", "economics").split("t=")[1]
+    got = run(tutor_live.turn(token, ""))
+    assert "{" not in got["text"] and tutor_live.MARK not in got["text"]
+    assert all(tutor_live.MARK not in p for p in got["parts"])
+    first, second = got["visuals"]
+    assert (first["part"], first["at"]) == (0, 0.0)                  # הלוח מתמלא מתחילת התור
+    assert second["part"] == 1 and 0.3 < second["at"] < 0.7          # והשנייה עולה באמצע ההסבר
+    assert first["id"] != second["id"] and got["visual"]["id"] == second["id"]
+    page = fresh["client"].get(f"/lesson/visual/{first['id']}", params={"t": token})
+    assert page.status_code == 200 and page.content[:4] == b"\x89PNG"
+    # רענון הדף מציג את המצב האחרון של הלוח
+    assert run(tutor_live.turn(token, ""))["visual"]["id"] == second["id"]
+
+
+def test_a_turn_without_a_visual_gets_one_and_broken_json_is_dropped(fresh, monkeypatch):
+    prompts = script(monkeypatch, [LINE * 10 + "מה דעתך?", STEP1,
+                                   "פתיחה קצרה. [המחשה] {\"type\": \"chart\", \"title\": " + LINE * 6 + "מה דעתך?"])
+    token = tutor_live.create_room(1, "ביקוש", "חומר", "economics").split("t=")[1]
+    got = run(tutor_live.turn(token, ""))
+    assert len(prompts) == 2 and "המחשה חזותית אחת ללוח" in prompts[1]   # בקשה נפרדת ללוח
+    assert [(v["part"], v["at"]) for v in got["visuals"]] == [(0, 0.0)]
+    text, visuals = tutor_live.split_visuals("טקסט. [המחשה] " + STEP1 + " עוד. {\"rows\": 5} סוף.")
+    assert len(visuals) == 1 and text.count(tutor_live.MARK) == 1 and "rows" not in text
+    cut, none = tutor_live.split_visuals("טקסט. [המחשה] {\"type\": \"chart\", \"title\": \"קטוע")
+    assert cut.strip() == "טקסט." and none == []
