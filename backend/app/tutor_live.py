@@ -872,12 +872,67 @@ body.noboard #board{display:none}
 .card .clock{font-size:1.6rem;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 @media (min-width:860px){main{flex-direction:row}#board{flex:1.5}#talk{flex:1}}
 @media (max-width:600px){header{flex-wrap:wrap;row-gap:6px}header b{order:9;flex-basis:100%;white-space:normal;font-size:.95rem;line-height:1.35}#pill{margin-inline-end:auto}}
+/* הדמות של המורה: נעה על המסך לפי מה שקורה בשיעור. לא חוסמת לחיצות. */
+#guide{position:fixed;left:0;top:0;width:104px;height:130px;z-index:6;pointer-events:none;opacity:0;transform:translate(-200px,40vh);transition:transform 1.1s cubic-bezier(.34,1.3,.5,1),opacity .4s}
+#guide.on{opacity:1}
+body.guided #cap{padding-left:112px;min-height:46px}
+@media (max-width:600px){body.guided #cap{padding-left:86px}}
+#guide svg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 4px 6px rgba(0,0,0,.35))}
+@media (max-width:600px){#guide{width:78px;height:98px}}
+#guide .bobbing{animation:bob 3.2s ease-in-out infinite;transform-origin:60px 140px}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+#guide .lids{transform-origin:60px 40px;transform:scaleY(0);animation:blink 4.6s infinite}
+@keyframes blink{0%,94%,100%{transform:scaleY(0)}96%,98%{transform:scaleY(1)}}
+#guide .beakLow{transform:translateY(calc(var(--open,0) * 7px));transition:transform .09s linear}
+#guide .head{transform-origin:60px 80px;transition:transform .5s}
+#guide .eyes{transition:transform .4s}
+#guide .wing{transition:transform .5s;transform-origin:60px 84px}
+#guide.speaking .wingR{transform:rotate(-58deg) translate(6px,-4px)}
+#guide.speaking .eyes{transform:translate(3px,-2px)}
+#guide.listening .head{transform:rotate(-9deg)}
+#guide.listening .eyes{transform:translate(-2px,2px)}
+#guide.thinking .eyes{transform:translate(2px,-5px)}
+#guide.thinking .head{transform:rotate(5deg)}
+#guide.happy .wingL{transform:rotate(50deg) translate(-6px,-4px)}
+#guide.happy .wingR{transform:rotate(-50deg) translate(6px,-4px)}
+#guide.hop .bobbing{animation:hop .5s ease-out}
+@keyframes hop{0%,100%{transform:translateY(0)}40%{transform:translateY(-16px)}}
+#guide .say{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:#fff;color:#1c2140;border-radius:12px;padding:3px 9px;font-size:.8rem;white-space:nowrap;opacity:0;transition:opacity .3s}
+#guide .say.show{opacity:1}
+@media (prefers-reduced-motion:reduce){#guide,#guide *{animation:none!important;transition:none!important}}
 </style></head><body>
+<div id="guide" aria-hidden="true"><div class="say"></div>
+<svg viewBox="0 0 120 150" xmlns="http://www.w3.org/2000/svg">
+  <ellipse cx="60" cy="144" rx="30" ry="4" fill="#000" opacity=".25"/>
+  <g class="bobbing">
+    <path d="M40 132 l-7 9 M44 133 l-2 10 M76 133 l2 10 M80 132 l7 9" stroke="#f08a24" stroke-width="4" stroke-linecap="round"/>
+    <g class="wing wingL"><path d="M24 78 C8 92 12 118 26 122 C30 108 30 92 24 78 Z" fill="#5a4bd1"/></g>
+    <g class="wing wingR"><path d="M96 78 C112 92 108 118 94 122 C90 108 90 92 96 78 Z" fill="#5a4bd1"/></g>
+    <ellipse cx="60" cy="92" rx="38" ry="44" fill="#7c6cf0"/>
+    <ellipse cx="60" cy="104" rx="24" ry="28" fill="#efeaff"/>
+    <path d="M50 96 q5 5 10 0 M60 106 q5 5 10 0 M48 112 q5 5 10 0" stroke="#c9c0fb" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <g class="head">
+      <path d="M30 40 L26 22 L44 34 Z M90 40 L94 22 L76 34 Z" fill="#5a4bd1"/>
+      <ellipse cx="60" cy="56" rx="36" ry="30" fill="#7c6cf0"/>
+      <circle cx="44" cy="56" r="15" fill="#fff"/><circle cx="76" cy="56" r="15" fill="#fff"/>
+      <g class="eyes"><circle class="pupil" cx="46" cy="57" r="6.5" fill="#1c2140"/><circle class="pupil" cx="74" cy="57" r="6.5" fill="#1c2140"/>
+        <circle cx="48" cy="54.500" r="2" fill="#fff"/><circle cx="76" cy="54.500" r="2" fill="#fff"/></g>
+      <g class="lids"><rect x="28" y="40" width="32" height="32" rx="15" fill="#7c6cf0"/><rect x="60" y="40" width="32" height="32" rx="15" fill="#7c6cf0"/></g>
+      <circle cx="44" cy="56" r="16" fill="none" stroke="#1c2140" stroke-width="2.500"/><circle cx="76" cy="56" r="16" fill="none" stroke="#1c2140" stroke-width="2.500"/>
+      <path d="M60 55 v2" stroke="#1c2140" stroke-width="2.500"/>
+      <path class="beakLow" d="M54 71 L66 71 L60 79 Z" fill="#d9731a"/>
+      <path d="M52 66 L68 66 L60 75 Z" fill="#ffb347"/>
+      <g class="cap"><path d="M60 14 L96 26 L60 38 L24 26 Z" fill="#1c2140"/><path d="M42 31 v9 q18 9 36 0 v-9" fill="#2a3157"/>
+        <path d="M96 26 v14" stroke="#ffd166" stroke-width="2"/><circle cx="96" cy="42" r="3" fill="#ffd166"/></g>
+    </g>
+  </g>
+</svg></div>
 <div id="start">
   <h1>🎥 שיעור חי עם ניקול</h1>
   <p id="topic"></p>
   <p>מדברים חופשי, כמו בשיעור פרטי. הלוח מראה את מה שניקול מסבירה. אפשר לקטוע אותה בכפתור ✋, ואפשר גם להקליד.</p>
   <label class="sw"><input type="checkbox" id="hands"> אני עם אוזניות: אפשר לקטוע אותה גם בדיבור</label>
+  <label class="sw"><input type="checkbox" id="withGuide" checked> עם הדמות של המורה על המסך</label>
   <button class="main" id="go">מתחילים</button>
   <p id="startErr" style="color:var(--warn)"></p>
 </div>
@@ -929,7 +984,51 @@ function setState(s, label) {
   $("send").disabled = s === "thinking" || s === "done" || mode === "quiz" || mode === "wait";
   $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
   document.body.classList.toggle("noboard", mode !== "teach" && !teachDone);   // בתרגול ובהפסקה הלוח מפנה מקום
+  moveGuide();
 }
+
+// ---- הדמות של המורה: הולכת למקום שמתאים למה שקורה עכשיו, והפה זז כשהיא מדברת
+const guide = $("guide");
+let guideOn = false, mouth = null;
+function moveGuide(hop) {
+  if (!guideOn) return;
+  const w = guide.offsetWidth, h = guide.offsetHeight, foot = document.querySelector("footer").getBoundingClientRect();
+  const boardOn = getComputedStyle(board).display !== "none";
+  let x, y, pose = "", say = "";
+  if (state === "listening") {                       // ליד כפתור הדיבור, מטה אוזן
+    const m = $("mic").getBoundingClientRect();
+    x = m.left + m.width / 2 - w / 2; y = m.top - h * 0.8; pose = "listening"; say = "אני מקשיבה";
+  } else if (state === "thinking") {                 // מעל אזור השיחה, חושבת
+    const t = talk.getBoundingClientRect();
+    x = t.left + t.width / 2 - w / 2; y = Math.max(50, t.top - h * 0.35); pose = "thinking"; say = "רגע…";
+  } else if (boardOn && (state === "speaking" || mode === "teach" || teachDone)) {   // בפינת הלוח, מצביעה עליו
+    const b = board.getBoundingClientRect();      // עומדת על שורת הכיתוב, שמפנה לה מקום
+    x = b.left + 4; y = b.bottom - h + 4; pose = state === "speaking" ? "speaking" : "";
+  } else {                                           // תרגול, הפסקה, סוף: בפינה, לא מסתירה
+    x = 6; y = foot.top - h - 4; pose = state === "done" ? "happy" : "";
+  }
+  x = Math.max(2, Math.min(innerWidth - w - 2, x)); y = Math.max(2, Math.min(innerHeight - h - 2, y));
+  guide.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px)";
+  guide.className = "on " + pose;
+  const bubble = guide.querySelector(".say");
+  bubble.textContent = say; bubble.classList.toggle("show", !!say);
+  if (hop) { guide.classList.add("hop"); setTimeout(() => guide.classList.remove("hop"), 520); }
+}
+function guideTalk(on) {                             // תנועת פה: נפתח ונסגר בקצב של הברות
+  clearInterval(mouth); mouth = null;
+  if (!guideOn || !on) { guide.style.setProperty("--open", 0); return; }
+  let wide = false;
+  mouth = setInterval(() => {
+    wide = !wide;
+    guide.style.setProperty("--open", wide ? (0.45 + Math.random() * 0.55).toFixed(2) : (Math.random() * 0.15).toFixed(2));
+  }, 95 + Math.random() * 40);
+}
+function guideCheer() {                              // תשובה נכונה: שמחה קצרה
+  if (!guideOn) return;
+  guide.classList.add("happy", "hop");
+  setTimeout(() => { guide.classList.remove("hop"); moveGuide(); }, 900);
+}
+addEventListener("resize", () => moveGuide());
 function bubble(cls, text, parts, cues) {
   const d = document.createElement("div");
   d.className = "m " + cls; d.textContent = text;
@@ -962,6 +1061,7 @@ function showVisual(v) {
   let img = board.querySelector("img");
   if (!img) { board.querySelector(".empty")?.remove(); img = document.createElement("img"); board.insertBefore(img, cap); }
   img.alt = v.caption || "המחשה";
+  img.onload = () => moveGuide(true);                // הלוח התחלף: קפיצה קטנה, ומתיישרת לגודל החדש
   img.onerror = () => { img.remove(); cap.textContent = ""; };   // התמונה כבר לא בשרת: לוח ריק, לא סמל שבור
   img.src = "lesson/visual/" + encodeURIComponent(v.id) + "?t=" + encodeURIComponent(T);
   cap.textContent = v.caption || "";
@@ -1113,6 +1213,7 @@ async function answer(body) {
     q.buttons[j.correct]?.classList.add("ok");
     if (!j.right) q.buttons[body.choice]?.classList.add("bad");
   }
+  if (j.right) guideCheer();
   const c = card(j.right ? "✅ נכון" : j.partial ? "🟡 חלקי" : "❌ לא נכון");
   if (j.feedback) add(c, "div", "fb", j.feedback);
   add(c, "div", "hd", "🔁 השאלה תחזור " + j.back + ".");
@@ -1217,9 +1318,10 @@ async function speak(parts, cues, el) {
         due(i, frac); follow(i, frac);
       };
       audioEl.src = url; playing = true;
+      audioEl.onplaying = () => guideTalk(true);
       audioEl.play().catch(finish);
     });
-    playing = false;
+    playing = false; audioEl.onplaying = null; guideTalk(false);
     if (mine !== playToken) { flush(); return; }
     due(i, 1); before += parts[i].length;
   }
@@ -1227,7 +1329,7 @@ async function speak(parts, cues, el) {
   if (mine === playToken && state === "speaking") setState("idle");
 }
 function stopSpeaking() {
-  playToken++;
+  playToken++; guideTalk(false);
   if (playing) { try { audioEl.pause(); } catch (e) {} playing = false; }
 }
 
@@ -1333,10 +1435,14 @@ function sendTyped() {
   if (mode !== "teach") return;
   $("txt").value = ""; sendTurn(v);
 }
+try { if (localStorage.getItem("guide") === "0") $("withGuide").checked = false; } catch (e) {}
 $("send").onclick = sendTyped;
 $("txt").addEventListener("keydown", e => { if (e.key === "Enter") sendTyped(); });
 $("go").onclick = async () => {
   handsFree = $("hands").checked && !!SR;
+  guideOn = $("withGuide").checked;
+  document.body.classList.toggle("guided", guideOn);
+  try { localStorage.setItem("guide", guideOn ? "1" : "0"); } catch (e) {}
   if (!SR && !(navigator.mediaDevices && window.MediaRecorder))
     $("startErr").textContent = "הדפדפן הזה לא תומך במיקרופון. אפשר להקליד.";
   $("start").style.display = "none";
