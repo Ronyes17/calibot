@@ -565,3 +565,11 @@ def test_a_turn_without_a_visual_gets_one_and_broken_json_is_dropped(fresh, monk
     assert len(visuals) == 1 and text.count(tutor_live.MARK) == 1 and "rows" not in text
     cut, none = tutor_live.split_visuals("טקסט. [המחשה] {\"type\": \"chart\", \"title\": \"קטוע")
     assert cut.strip() == "טקסט." and none == []
+
+
+def test_page_has_the_teacher_character_and_it_can_be_turned_off():
+    page = tutor_live.PAGE
+    assert 'id="guide"' in page and 'class="beakLow"' in page        # הדמות, והפה שזז
+    assert 'id="withGuide"' in page and "pointer-events:none" in page   # אפשר לכבות, ולא חוסמת לחיצות
+    assert "guideTalk(true)" in page and "guideTalk(false)" in page  # הפה זז רק כשהקול מתנגן
+    assert "prefers-reduced-motion" in page
