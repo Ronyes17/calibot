@@ -573,3 +573,13 @@ def test_page_has_the_teacher_character_and_it_can_be_turned_off():
     assert 'id="withGuide"' in page and "pointer-events:none" in page   # אפשר לכבות, ולא חוסמת לחיצות
     assert "guideTalk(true)" in page and "guideTalk(false)" in page  # הפה זז רק כשהקול מתנגן
     assert "prefers-reduced-motion" in page
+
+
+def test_page_has_a_side_rail_with_the_lesson_plan_and_a_character_builder():
+    page = tutor_live.PAGE
+    assert 'id="rail"' in page and 'data-pane="plan"' in page and 'data-pane="look"' in page
+    assert 'id="steps"' in page and 'id="stop"' in page              # הפירוט של מערך השיעור, כמו קודם
+    assert 'id="menu"' not in page
+    for option in ("אישה", "גבר", "ינשופה", "צבע עור", "שיער", "זקן", "משקפיים", "כובע", "בגדים"):
+        assert option in page
+    assert "cleanLook" in page                                       # מה שנשמר בדפדפן נבדק לפני שהוא מצויר
