@@ -430,3 +430,33 @@ def test_a_lesson_on_long_material_cannot_end_in_its_first_turns(fresh, monkeypa
     script(monkeypatch, ["הסבר קצר. [סוף]"])
     short = tutor_live.create_room(1, "ביקוש", "חומר קצר", "economics").split("t=")[1]
     assert run(tutor_live.turn(short, ""))["done"]
+
+
+def test_question_text_loses_emphasis_marks_but_keeps_math():
+    assert tutor_live._plain("נע *על* גבי העקומה") == "נע על גבי העקומה"
+    assert tutor_live._plain("**חשוב**: מה קורה?") == "חשוב: מה קורה?"
+    assert tutor_live._plain("כמה זה 2*3*4?") == "כמה זה 2*3*4?"
+    assert tutor_live._plain("מחיר * כמות") == "מחיר * כמות"
+
+
+def test_speech_part_ends_with_a_short_pause_and_is_not_clipped(monkeypatch):
+    import math, struct, subprocess
+    from app import tts, tutor_teach
+    if not tts._FFMPEG:
+        pytest.skip("אין ffmpeg")
+    rate = tutor_teach.SAMPLE_RATE
+    loud = struct.pack(f"<{rate}h", *[int(32767 * math.sin(i / 20)) for i in range(rate)])  # שנייה, מלוא העוצמה
+
+    async def fake_pcm(text, style="", timeout=60.0):
+        return loud
+    monkeypatch.setattr(tts, "GEMINI_TTS_MODEL", "x")
+    monkeypatch.setattr(tts, "gemini_pcm", fake_pcm)
+    tutor_live._audio.clear()
+    mp3 = run(tutor_live.speak("משפט לבדיקה."))
+    raw = subprocess.run([tts._FFMPEG, "-loglevel", "error", "-i", "pipe:0", "-f", "s16le",
+                          "-ac", "1", "-ar", str(rate), "pipe:1"], input=mp3,
+                         capture_output=True).stdout
+    samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+    assert 1.2 <= len(samples) / rate <= 1.5                         # שנייה ועוד השקט שבסוף
+    assert max(abs(v) for v in samples[:rate]) < 30000               # מתחת לעוצמה המרבית
+    assert max(abs(v) for v in samples[-int(rate * 0.15):]) < 600    # הסוף שקט
