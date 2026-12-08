@@ -19,6 +19,11 @@ def test_trailing_noise_burst_of_the_voice_model_is_cut():
     noise = [rnd.choice((-32767, 32767, 20000, -15000)) for _ in range(int(0.17 * 24000))]
     cut = tts.trim_tail(_pcm(speech, [0] * int(0.23 * 24000), noise))
     assert abs(len(cut) / 2 / 24000 - 2.06) < 0.02                   # הדיבור ועוד שתיקה קצרה
+    # כמו בהקלטות האמיתיות: בתוך הפרץ עצמו יש רגעים שקטים קצרים, והשתיקה שלפניו אינה אפס מוחלט
+    hiss = [rnd.randint(-8, 8) for _ in range(int(0.23 * 24000))]
+    broken = noise[:1200] + [0] * 600 + noise[1200:2600] + [0] * 500 + noise[2600:]
+    cut = tts.trim_tail(_pcm(speech, hiss, broken))
+    assert abs(len(cut) / 2 / 24000 - 2.06) < 0.02
     # מילה אחרונה אמיתית אחרי הפסקה נשארת
     word = _pcm(speech, [0] * int(0.2 * 24000), _tone(0.25, 180, 8000))
     assert tts.trim_tail(word) == word

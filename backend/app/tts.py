@@ -63,14 +63,21 @@ def trim_tail(pcm: bytes, rate: int = PCM_RATE) -> bytes:
     end = len(wins) - 1
     while end >= 0 and not loud[end]:
         end -= 1
-    start = end
-    while start >= 0 and loud[start]:
-        start -= 1
-    gap = start
+    if end < 0:
+        return pcm
+    # הולכים אחורה מהסוף עד שתיקה ארוכה. בתוך פרץ הרעש עצמו יש רגעים שקטים
+    # קצרים, ולכן רק שתיקה של TAIL_GAP_MS ומעלה נחשבת לגבול שלפניו.
+    need, quiet, i = TAIL_GAP_MS // 10, 0, end
+    while i >= 0 and quiet < need and (end - i) * 10 <= TAIL_BURST_MS + TAIL_GAP_MS:
+        quiet = 0 if loud[i] else quiet + 1
+        i -= 1
+    if quiet < need:
+        return pcm                                    # אין שתיקה ברורה לפני הסוף: זה דיבור
+    start = i + quiet                                 # החלון השקט האחרון לפני הפרץ
+    gap = i
     while gap >= 0 and not loud[gap]:
         gap -= 1
-    burst_ms, gap_ms = (end - start) * 10, (start - gap) * 10
-    if end < 0 or gap < 0 or burst_ms > TAIL_BURST_MS or gap_ms < TAIL_GAP_MS:
+    if gap < 0 or (end - start) * 10 > TAIL_BURST_MS:
         return pcm
     burst = [v for w in wins[start + 1:end + 1] for v in w]
     crossings = sum((burst[i] >= 0) != (burst[i - 1] >= 0) for i in range(1, len(burst)))
