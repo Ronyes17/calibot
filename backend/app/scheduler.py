@@ -563,6 +563,9 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
     async def _study_fill():
         from app import tutor_rg
         logger.info("שאלות ליחידות שנקלטו: %s", await tutor_rg.fill_questions())
+        if not tutor_rg.pause_until():
+            from app import tutor
+            logger.info("ניסוח שאלות בסגנון הבחינה: %s", await tutor.restyle_questions())
 
     scheduler.add_job(
         _study_fill, CronTrigger(minute=25),

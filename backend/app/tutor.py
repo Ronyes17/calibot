@@ -564,6 +564,81 @@ def _chunks(text: str, size: int = 1500) -> list[str]:
     return out
 
 
+# שגיאות תמלול שחוזרות במונחים מקצועיים. התמלול נשאר כפי שהוא; התיקון נעשה
+# בדרך אל המודל ובדרך אל המסך, כדי שהמונח השגוי לא יילמד, יוקרא או יישאל.
+TERM_FIXES = [
+    (r"תיצרוכת", "תצרוכת"),
+    (r"(?<![א-ת])([ובלמשכה]{0,2})אקומ(ת|ה|ות)(?![א-ת])", r"\1עקומ\2"),
+]
+# "היצע" מתומלל לעיתים "עצה". רק בכלכלה, ורק כמילה שלמה.
+ECONOMICS_FIXES = [
+    (r"(?<![א-ת])([ובלמשכ]{0,2})העצה(?![א-ת])", r"\1ההיצע"),
+    (r"(?<![א-ת])([ובלמשכ]{0,2})עצה(?![א-ת])", r"\1היצע"),
+]
+
+
+def fix_terms(text: str, exam: str = "") -> str:
+    if not text:
+        return text
+    for pattern, fixed in TERM_FIXES + (ECONOMICS_FIXES if exam == "economics" else []):
+        text = re.sub(pattern, fixed, text)
+    return text
+
+
+TEXT_STYLE = r"לפי (ה)?(טקסט|חומר|סרטון|שיעור|הרצאה|מרצה)|(ה)?טקסט (טוען|מגדיר|מציין|מסביר|קובע)|חומר הלימוד"
+RESTYLE_PER_RUN = 8
+
+RESTYLE_PROMPT = (
+    "לפניך שאלה אמריקאית מתרגול לבחינת רישוי בנושא {exam}. היא מנוסחת כאילו היא "
+    "שואלת על טקסט ('לפי הטקסט', 'לפי חומר הלימוד'). נסח אותה מחדש כשאלת בחינה "
+    "שעומדת בפני עצמה ושואלת על הנושא עצמו, בלי להזכיר טקסט, חומר, שיעור או "
+    "מרצה. אל תשנה את המשמעות, את התשובות או את התשובה הנכונה, ותקן שגיאות כתיב "
+    "במונחים מקצועיים. נסח מחדש באותה דרך גם את ההסבר.\n"
+    "החזר JSON בלבד: {{\"stem\": \"...\", \"explanation\": \"...\"}}\n\n"
+    "השאלה: {stem}\nהתשובות: {options}\nהתשובה הנכונה: {answer}\nההסבר: {explanation}"
+)
+
+
+async def restyle_questions(limit: int = RESTYLE_PER_RUN) -> str:
+    """
+    שאלות ישנות שנוסחו 'לפי הטקסט' מנוסחות מחדש בסגנון הבחינה, כמה בכל ריצה.
+    התשובות והתשובה הנכונה לא משתנות. כל שאלה מנוסה פעם אחת.
+    """
+    with db.get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS tutor_restyled (question_id INTEGER PRIMARY KEY)")
+    rows = [q for q in _rows(
+        "SELECT q.* FROM tutor_questions q WHERE q.active = 1 AND q.kind = 'mcq' "
+        "AND q.origin = 'generated' AND NOT EXISTS "
+        "(SELECT 1 FROM tutor_restyled t WHERE t.question_id = q.id) ORDER BY q.id")
+        if re.search(TEXT_STYLE, (q["stem"] or "") + " " + (q.get("explanation") or ""))]
+    fixed = 0
+    for q in rows[:limit]:
+        exam = _one("SELECT name FROM tutor_exams WHERE code = ?", (q["exam"],)) or {}
+        try:
+            options = json.loads(q["options"])
+            raw = await _llm(RESTYLE_PROMPT.format(
+                exam=exam.get("name", ""), stem=q["stem"], options=" | ".join(map(str, options)),
+                answer=options[q["correct"]], explanation=q.get("explanation") or ""),
+                max_tokens=1500)
+        except Exception as exc:
+            logger.warning("ניסוח מחדש של שאלה %s נכשל: %s", q["id"], exc)
+            raw = None
+        if raw is None:
+            break                                     # המודל לא זמין: ננסה בריצה הבאה
+        data = _parse_json(raw)
+        stem = str(data.get("stem") or "").strip() if isinstance(data, dict) else ""
+        expl = str(data.get("explanation") or "").strip() if isinstance(data, dict) else ""
+        _exec("INSERT OR IGNORE INTO tutor_restyled (question_id) VALUES (?)", (q["id"],))
+        # מקבלים רק ניסוח שבאמת נפטר מה"טקסט" ונשאר באורך סביר
+        if 15 <= len(stem) <= len(q["stem"]) * 2 + 80 and not re.search(TEXT_STYLE, stem):
+            if not expl or re.search(TEXT_STYLE, expl):
+                expl = q.get("explanation") or ""
+            _exec("UPDATE tutor_questions SET stem = ?, explanation = ? WHERE id = ?",
+                  (fix_terms(stem, q["exam"]), fix_terms(expl, q["exam"]), q["id"]))
+            fixed += 1
+    return f"נוסחו מחדש {fixed}, נשארו {max(0, len(rows) - min(limit, len(rows)))}"
+
+
 def save_unit(exam: str, title: str, kind: str, content: str,
               source: str = "") -> tuple[int, bool]:
     """שומר יחידת חומר. מחזיר (id, האם חדשה). אותו תוכן פעמיים = אותה יחידה."""

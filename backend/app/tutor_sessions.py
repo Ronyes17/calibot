@@ -776,10 +776,17 @@ async def _run_step(chat_id: int, session: dict, st: dict) -> None:
         await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
 
 
+# חימום חוזר רק על מה שנלמד במפגשים: שאלה שנענתה פעם על יחידה שעוד לא נלמדה
+# (תרגול חופשי, בדיקות) לא צריכה לפתוח מפגש על חומר אחר.
+LEARNED = ("(q.unit_id IS NULL OR EXISTS "
+           "(SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = q.unit_id))")
+
+
 def _due_question(code: str) -> Optional[dict]:
     return tutor._one(
         "SELECT q.* FROM tutor_questions q JOIN tutor_reviews r ON r.question_id = q.id "
-        "WHERE q.active = 1 AND q.exam = ? AND r.due <= ? ORDER BY r.due LIMIT 1",
+        f"WHERE q.active = 1 AND q.exam = ? AND r.due <= ? AND {LEARNED} "
+        "ORDER BY r.due LIMIT 1",
         (code, tutor._today().isoformat()))
 
 
