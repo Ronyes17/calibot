@@ -817,7 +817,24 @@ def _close(session: dict, complete: bool) -> int:
     return len(covered - still)
 
 
-async def _finish(chat_id: int, session: dict, complete: bool) -> str:
+_background: set = set()
+
+
+def _sync_later() -> None:
+    """סנכרון היומן ברקע: כמה קריאות לגוגל, שלא צריכות לעכב את מי שמחכה בדף."""
+    import asyncio
+
+    async def run():
+        try:
+            await sync_calendar()
+        except Exception as exc:
+            logger.warning("סנכרון היומן ברקע נכשל: %s", exc)
+    task = asyncio.get_running_loop().create_task(run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def _finish(chat_id: int, session: dict, complete: bool, wait_calendar: bool = True) -> str:
     """סוגר את המפגש, שולח סיכום לטלגרם ומחזיר אותו."""
     learned = _close(session, complete)
     stats = tutor._one(
@@ -825,7 +842,12 @@ async def _finish(chat_id: int, session: dict, complete: bool) -> str:
         "WHERE a.at >= ?", (session["started_at"],))
     minutes = round((tutor._now() - datetime.fromisoformat(session["started_at"]))
                     .total_seconds() / 60)
-    notes = await refresh()
+    if wait_calendar:
+        notes = await refresh()
+    else:                                             # מאזור הלמידה: הדף לא מחכה ליומן
+        rebuild()
+        notes = []
+        _sync_later()
     nxt = next_planned()
     lines = ["🏁 המפגש הושלם." if complete else "⏸ עצרנו כאן. מה שלא הספקנו חוזר לתור.",
              f"למדת {minutes} דקות, {learned} יחידות."]

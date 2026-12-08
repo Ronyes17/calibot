@@ -38,6 +38,7 @@ MAX_SPEAK = 700                 # אורך קטע להקראה
 FIRST_PART = 160                # הקטע הראשון בתשובה: קצר, כדי שהקול יתחיל מהר
 MIN_FIRST = 90                  # אבל לא קצר מדי: הוא מכסה את הזמן שלוקח להכין את הבא
 PART = 420                      # שאר הקטעים
+PART_PAUSE = 0.3                # שניות של שקט בסוף כל קטע הקראה
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_TURNS = 80                  # תקרה לשיעור אחד, נגד לולאה שנתקעה בדפדפן
 DAY_HOURS = 8                   # אזור הלמידה פתוח ליום לימודים שלם
@@ -284,6 +285,9 @@ async def speak(text: str) -> Optional[bytes]:
         return None
     mp3 = await tutor_teach._ffmpeg(
         ["-f", "s16le", "-ar", str(tutor_teach.SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
+         # מעט מתחת לעוצמה המרבית (בלי עיוות), ונשימה קצרה בסוף: בלעדיה סוף קטע
+         # נדבק לתחילת הקטע הבא
+         "-af", f"volume=-2dB,apad=pad_dur={PART_PAUSE}",
          "-c:a", "libmp3lame", "-b:a", "64k", "-f", "mp3", "pipe:1"], pcm)
     if mp3:
         _keep(_audio, key, mp3, 120)
@@ -417,7 +421,7 @@ async def day_next(live: dict) -> dict:
 
 async def _end_block(live: dict, session: dict, complete: bool) -> dict:
     from app import tutor_sessions as ts
-    summary = await ts._finish(live["chat_id"], session, complete)
+    summary = await ts._finish(live["chat_id"], session, complete, wait_calendar=False)
     studied = json.loads(live.get("studied") or "[]") + [session["exam"]]
     left = max(0, (live["blocks"] or 1) - 1) if complete else 0
     tutor._exec("UPDATE tutor_live SET blocks = ?, studied = ? WHERE token = ?",
@@ -476,6 +480,11 @@ def _quiz_question(session: dict, st: dict, seen: list) -> Optional[dict]:
         "ORDER BY (q.kind != 'mcq'), q.id LIMIT 1", (st.get("unit"), *seen))
 
 
+def _plain(text: str) -> str:
+    """מסיר סימני הדגשה (*מילה*) שהמודל השאיר בשאלה; כפל כמו 2*3*4 נשאר."""
+    return re.sub(r"(?<![\w*])\*{1,3}(\S[^*\n]*?\S|\S)\*{1,3}(?![\w*])", r"\1", text or "")
+
+
 def day_quiz(live: dict) -> dict:
     """השאלה הבאה של שלב החימום או התרגול. {"none": True} = נגמרו."""
     live, session, st = _sync_step(live)
@@ -497,8 +506,11 @@ def day_quiz(live: dict) -> dict:
                 (json.dumps({"seen": seen + [q["id"]], "asked": asked, "qid": q["id"]}),
                  live["token"]))
     unit = tutor._one("SELECT title FROM tutor_units WHERE id = ?", (q["unit_id"],)) or {}
-    return {"q": {"id": q["id"], "stem": q["stem"], "topic": q.get("topic") or unit.get("title")
-                  or "", "options": json.loads(q["options"]) if q["kind"] == "mcq" else None},
+    plain = _plain
+    return {"q": {"id": q["id"], "stem": plain(q["stem"]),
+                  "topic": q.get("topic") or unit.get("title") or "",
+                  "options": [plain(o) if isinstance(o, str) else o
+                              for o in json.loads(q["options"])] if q["kind"] == "mcq" else None},
             "n": asked + 1, "of": limit}
 
 
@@ -757,7 +769,7 @@ function setState(s, label) {
   $("cut").disabled = mode !== "teach";
   $("send").disabled = s === "thinking" || s === "done" || mode === "quiz" || mode === "wait";
   $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
-  document.body.classList.toggle("noboard", mode !== "teach");   // בתרגול ובהפסקה הלוח מפנה מקום
+  document.body.classList.toggle("noboard", mode !== "teach" && !teachDone);   // בתרגול ובהפסקה הלוח מפנה מקום
 }
 function bubble(cls, text, parts) {
   const d = document.createElement("div");
@@ -861,6 +873,7 @@ function countdown(parent, minutes) {                // שעון להפסקה
 function loadStep(j) {
   stopListening(); stopSpeaking(); curQ = null; gen++; teachDone = false;
   clearInterval(ticker); ticker = null;
+  if (!j.error) talk.textContent = "";               // שלב חדש, מסך נקי: בלי כפתורים של השלב הקודם
   if (j.error) {
     mode = "wait"; bubble("note", j.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[j.error] || "משהו השתבש."));
     setState(j.error === "expired" ? "done" : "idle");
@@ -945,7 +958,9 @@ async function answer(body) {
   setState("idle", "תרגול");
 }
 $("again").onclick = restart;
-$("menu").onclick = () => $("agenda").classList.toggle("open");
+$("menu").onclick = () => {
+  if ($("agenda").classList.toggle("open")) document.querySelector("#steps li.cur")?.scrollIntoView({block: "center"});
+};
 $("next").onclick = () => { if (state !== "thinking") goNext(); };
 $("stop").onclick = async () => { $("agenda").classList.remove("open"); setState("thinking", "סוגרת…"); loadStep(await day("stop")); };
 
