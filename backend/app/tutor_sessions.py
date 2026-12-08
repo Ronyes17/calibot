@@ -680,14 +680,14 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
         lines.append(f"ועוד {len(rows) - shown} מפגשים."
                      + ("" if exam else " לרשימה של קורס אחד: 'תוכנית המפגשים בכלכלה'."))
     lines.append("")
-    for exam in ([exam] if exam else tutor_teach._targets()):
-        mine = [r for r in rows if r["exam"] == exam["code"]]
+    for ex in ([exam] if exam else tutor_teach._targets()):
+        mine = [r for r in rows if r["exam"] == ex["code"]]
         if not mine:
             continue
         last = date.fromisoformat(mine[-1]["day"])
-        day, estimated = tutor._exam_day(exam)
+        day, estimated = tutor._exam_day(ex)
         hours = sum(r["minutes"] for r in mine) / 60
-        line = f"{exam['name']}: {len(mine)} מפגשים (כ-{hours:.0f} שעות לימוד), סיום משוער {last:%d/%m/%y}"
+        line = f"{ex['name']}: {len(mine)} מפגשים (כ-{hours:.0f} שעות לימוד), סיום משוער {last:%d/%m/%y}"
         if day:
             margin = (day - last).days
             when = f"{day:%d/%m/%y}" + (" בהערכה" if estimated else "")
@@ -700,6 +700,12 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
                 line += (f" — {-margin} ימים אחרי הבחינה ({when}). בקצב הזה לא מספיקים; "
                          "צריך עוד יום לימוד בשבוע או מפגשים ארוכים יותר. ⚠️")
         lines.append(line)
+    if not exam and len(rows) > 1:                      # שורת סיכום לכל התוכנית
+        first, last = date.fromisoformat(rows[0]["day"]), date.fromisoformat(rows[-1]["day"])
+        weeks = max(1, round(((last - first).days + 1) / 7))
+        hours = sum(r["minutes"] for r in rows) / 60
+        lines.append(f"סה\"כ: {len(rows)} מפגשים, כ-{hours:.0f} שעות לימוד, {weeks} שבועות — "
+                     f"מ-{first:%d/%m/%y} עד {last:%d/%m/%y}.")
     lines.append("")
     lines.append(f"📅 = נכתב ליומן ({CALENDAR_AHEAD} ימי הלימוד הקרובים). לפתיחה: "
                  "'יום לימודים' שולח קישור לאזור הלמידה, ו'מתחילים' מריץ את המפגש כאן בטלגרם.")
@@ -1094,8 +1100,10 @@ PLAN_RE = (r"תו?כנית (ה)?מפגשים|רשימת (ה)?(מפגשים|שי�
            r"(ה)?מפגשים (שבנית|שתכננת|הקרובים|הבאים)|(ה)?שיעורים (שבנית|שתכננת)|"
            r"^סנכרני (את )?(ה)?יומן|"
            # שאלות על היקף התוכנית: נענות מהתוכנית עצמה, לא מהערכה של המודל
-           r"כמה (מפגשים|שיעורים|שעות|זמן|ימים|שבועות) (יש|היו|יהיו|נשארו|צריך|נצטרך|ייקח|יקח|לוקח|זה|נותרו)|"
-           r"מתי (אסיים|נסיים|מסיימים|אגמור|נגמור) (את )?(ה)?(קורס|לימוד|חומר)|"
+           r"כמה (סה.?כ |בסך הכו?ל |סך הכו?ל |עוד )?(מפגשים|שיעורים|שעות|זמן|ימים|שבועות|חודשים)"
+           r"( של לימוד| לימוד)? (יש|היו|יהיו|יהיה|נשארו|צריך|נצטרך|ייקח|יקח|לוקח|זה|נותרו|נלמד|אלמד)|"
+           r"כמה (שבועות|חודשים|זמן) (נלמד|אלמד|נותרו|נשארו)|"
+           r"מתי (אסיים|נסיים|מסיימים|אגמור|נגמור|מסיימת|נגמר|נגמרת) (את )?(ה)?(קורס|לימוד|חומר|תו?כנית)|"
            r"(אספיק|נספיק) (לסיים|לגמור|עד הבחינה)")
 
 

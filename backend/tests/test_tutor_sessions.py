@@ -521,11 +521,14 @@ def test_questions_about_the_plan_size_are_answered_from_the_plan(fresh):
     course(n_units=6)
     run(ts.refresh())
     for text in ("כמה מפגשים יש לכל קורס", "כמה שעות צריך לכלכלה", "מתי אסיים את הקורס",
-                 "האם אספיק לסיים עד הבחינה", "במצב כזה כמה מפגשים היו לכל קורס"):
+                 "האם אספיק לסיים עד הבחינה", "במצב כזה כמה מפגשים היו לכל קורס",
+                 "כמה סהכ מפגשים יהיה לנו וכמה שבועות נלמד ?", "כמה סה\"כ שעות לימוד יהיו",
+                 "מתי נסיים את התוכנית"):
         assert ts.is_plan_request(text), text
     assert not ts.is_plan_request("כמה זה 5 כפול 4")
     text = ts.plan_text()
     assert re.search(r"כלכלה: \d+ מפגשים \(כ-\d+ שעות לימוד\), סיום משוער", text)
+    assert re.search(r"סה\"כ: \d+ מפגשים, כ-\d+ שעות לימוד, \d+ שבועות — מ-\d\d/\d\d/\d\d עד", text)
 
 
 def test_day_split_by_stated_times_or_equally(fresh):
