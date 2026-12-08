@@ -405,3 +405,28 @@ def test_reload_keeps_the_open_question_and_reset_undoes_the_day(fresh, monkeypa
 def test_first_speech_part_is_not_a_tiny_fragment():
     parts = tutor_live.sentences("נכון מאוד. " + "זה משפט הסבר מלא על הרעיון הזה. " * 20)
     assert len(parts[0]) >= tutor_live.MIN_FIRST
+
+
+def test_long_lesson_keeps_all_the_material_and_the_whole_dialogue(fresh, monkeypatch):
+    # תמלול ארוך: סוף החומר מגיע למודל, וכל השיחה נשארת מולו גם אחרי תורות רבים
+    content = "פתיחה. " + "משפט מהשיעור. " * 2500 + "הסוד שבסוף החומר."
+    prompts = script(monkeypatch, [f"הסבר מספר {i}. מה דעתך?" for i in range(9)])
+    token = tutor_live.create_room(1, "ביקוש", content, "economics").split("t=")[1]
+    run(tutor_live.turn(token, ""))
+    for i in range(8):
+        run(tutor_live.turn(token, f"תשובה {i}"))
+    assert "הסוד שבסוף החומר" in prompts[0]
+    assert "הסבר מספר 0" in prompts[-1] and "תשובה 0" in prompts[-1]   # לא רק חמשת התורות האחרונים
+
+
+def test_a_lesson_on_long_material_cannot_end_in_its_first_turns(fresh, monkeypatch):
+    script(monkeypatch, ["הסבר קצר וסיימנו. [סוף]", "עוד הסבר. [סוף]", "סיכום אמיתי. [סוף]"])
+    token = tutor_live.create_room(1, "ביקוש", "חומר ארוך " * 1000, "economics").split("t=")[1]
+    first = run(tutor_live.turn(token, ""))
+    assert not first["done"] and "[סוף]" not in first["text"]
+    assert not run(tutor_live.turn(token, "הבנתי"))["done"]
+    assert run(tutor_live.turn(token, "הבנתי"))["done"]
+    # חומר קצר: שיעור קצר יכול להסתיים מיד
+    script(monkeypatch, ["הסבר קצר. [סוף]"])
+    short = tutor_live.create_room(1, "ביקוש", "חומר קצר", "economics").split("t=")[1]
+    assert run(tutor_live.turn(short, ""))["done"]
