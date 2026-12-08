@@ -488,3 +488,41 @@ def test_lesson_length_follows_the_material(fresh, monkeypatch):
     run(tutor_live.turn(long, ""))
     assert "לכ-3 תורות" in prompts[0] and "לכ-10 תורות" in prompts[1]
     assert "הציגי את השאלה עצמה" in prompts[0]                       # יחידה שהיא פתרון של שאלה
+
+
+def test_a_reply_is_spoken_in_few_long_parts_split_between_paragraphs():
+    line = "זה משפט הסבר מלא על הרעיון הזה ועל ההיגיון שלו. "
+    reply = "היום נלמד על ביקוש והיצע בשוק.\n\n" + line * 18 + "\n\nהאם זה ברור לך עד כאן?"
+    parts = tutor_live.sentences(reply)
+    assert len(parts) == 2                                           # תפר אחד, לא חמישה
+    assert tutor_live.MIN_FIRST <= len(parts[0]) <= tutor_live.FIRST_PART
+    assert parts[1].endswith("האם זה ברור לך עד כאן?")                # השאלה נשארת עם הפסקה שלפניה
+    assert all(p.endswith((".", "?")) for p in parts)                # תמיד בסוף משפט
+    # פסקה שלא נכנסת בשלמותה פותחת קטע חדש
+    two = tutor_live.sentences("פתיחה. " + line * 5 + "\n\n" + line * 12 + "\n\n" + line * 12)
+    assert two[1].count(line.strip()) == 12 and two[2].count(line.strip()) == 12
+    assert all(len(p) <= tutor_live.MAX_SPEAK for p in parts + two)
+
+
+def test_speech_part_fades_in_and_out(monkeypatch):
+    import struct, subprocess
+    from app import tts, tutor_teach
+    if not tts._FFMPEG:
+        pytest.skip("אין ffmpeg")
+    rate = tutor_teach.SAMPLE_RATE
+    flat = struct.pack(f"<{rate}h", *([20000] * rate))               # שנייה שנחתכת בבת אחת בשני הקצוות
+
+    async def fake_pcm(text, style="", timeout=60.0):
+        return flat
+    monkeypatch.setattr(tts, "GEMINI_TTS_MODEL", "x")
+    monkeypatch.setattr(tts, "gemini_pcm", fake_pcm)
+    tutor_live._audio.clear()
+    mp3 = run(tutor_live.speak("משפט אחר לבדיקה."))
+    raw = subprocess.run([tts._FFMPEG, "-loglevel", "error", "-i", "pipe:0", "-f", "s16le",
+                          "-ac", "1", "-ar", str(rate), "pipe:1"], input=mp3,
+                         capture_output=True).stdout
+    v = struct.unpack(f"<{len(raw) // 2}h", raw)
+    loud = [i for i, x in enumerate(v) if abs(x) > 8000]
+    end = loud[-1]
+    assert abs(v[end + int(rate * 0.1)]) < 800                       # אחרי היציאה: שקט, בלי נקישה
+    assert max(abs(x) for x in v[end + int(rate * 0.12):]) < 800
