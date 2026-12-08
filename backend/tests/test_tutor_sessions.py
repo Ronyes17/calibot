@@ -1,3 +1,4 @@
+import re
 """מפגשי לימוד: תכנון, יומן, מערך מודרך, דחייה. בלי רשת."""
 import asyncio
 import json
@@ -147,7 +148,7 @@ def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
     assert a["minutes"] == 108 <= ts.settings()["net"]
     text = ts.plan_text()
     assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-108 דק')" in text
-    assert "כלכלה: 2 מפגשים, סיום משוער 09/12/26" in text and "✅" in text
+    assert re.search(r"כלכלה: 2 מפגשים \(כ-\d+ שעות לימוד\), סיום משוער 09/12/26", text) and "✅" in text
     # יחידה שכל השאלות שלה תורגלו בחופשי עדיין נלמדת במפגש, רק בלי שלב תרגול
     for q in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
         tutor.record_attempt(q["id"], 5)
@@ -514,3 +515,14 @@ def test_a_video_ingested_twice_is_taught_once(fresh):
                     "תמלול שני של אותו סרטון " * 40, "https://site.example/t3")
     got = [u["title"] for u in ts.remaining_units("economics", set())]
     assert got.count("שאלה על יתרון יחסי (פורמט א) – חלק 2") == 1 and len(got) == 5
+
+
+def test_questions_about_the_plan_size_are_answered_from_the_plan(fresh):
+    course(n_units=6)
+    run(ts.refresh())
+    for text in ("כמה מפגשים יש לכל קורס", "כמה שעות צריך לכלכלה", "מתי אסיים את הקורס",
+                 "האם אספיק לסיים עד הבחינה", "במצב כזה כמה מפגשים היו לכל קורס"):
+        assert ts.is_plan_request(text), text
+    assert not ts.is_plan_request("כמה זה 5 כפול 4")
+    text = ts.plan_text()
+    assert re.search(r"כלכלה: \d+ מפגשים \(כ-\d+ שעות לימוד\), סיום משוער", text)

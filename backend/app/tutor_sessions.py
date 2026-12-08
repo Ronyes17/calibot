@@ -592,7 +592,8 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
             continue
         last = date.fromisoformat(mine[-1]["day"])
         day, estimated = tutor._exam_day(exam)
-        line = f"{exam['name']}: {len(mine)} מפגשים, סיום משוער {last:%d/%m/%y}"
+        hours = sum(r["minutes"] for r in mine) / 60
+        line = f"{exam['name']}: {len(mine)} מפגשים (כ-{hours:.0f} שעות לימוד), סיום משוער {last:%d/%m/%y}"
         if day:
             margin = (day - last).days
             when = f"{day:%d/%m/%y}" + (" בהערכה" if estimated else "")
@@ -997,7 +998,11 @@ async def skip_next(chat_id: int) -> str:
 PLAN_RE = (r"תו?כנית (ה)?מפגשים|רשימת (ה)?(מפגשים|שיעורים)|מערכי (ה)?(שיעור|לימוד)|"
            r"מערך (ה)?לימוד|לוח (ה)?(לימודים|מפגשים)|מפגשי (ה)?לימוד|מתי אני לומד|"
            r"(ה)?מפגשים (שבנית|שתכננת|הקרובים|הבאים)|(ה)?שיעורים (שבנית|שתכננת)|"
-           r"^סנכרני (את )?(ה)?יומן")
+           r"^סנכרני (את )?(ה)?יומן|"
+           # שאלות על היקף התוכנית: נענות מהתוכנית עצמה, לא מהערכה של המודל
+           r"כמה (מפגשים|שיעורים|שעות|זמן|ימים|שבועות) (יש|היו|יהיו|נשארו|צריך|נצטרך|ייקח|יקח|לוקח|זה|נותרו)|"
+           r"מתי (אסיים|נסיים|מסיימים|אגמור|נגמור) (את )?(ה)?(קורס|לימוד|חומר)|"
+           r"(אספיק|נספיק) (לסיים|לגמור|עד הבחינה)")
 
 
 def is_plan_request(t: str) -> bool:
