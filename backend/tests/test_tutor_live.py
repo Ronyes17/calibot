@@ -478,3 +478,13 @@ def test_learning_area_can_start_with_another_course(fresh, monkeypatch):
     t = day_token(fresh)
     c.post("/lesson/day", json={"t": t, "op": "next", "exam": "no-such"})
     assert ts.active_session()["exam"] == "economics"
+
+
+def test_lesson_length_follows_the_material(fresh, monkeypatch):
+    prompts = script(monkeypatch, ["הסבר. מה דעתך?"] * 2)
+    short = tutor_live.create_room(1, "נושא", "חומר קצר " * 250, "economics").split("t=")[1]
+    long = tutor_live.create_room(1, "נושא", "חומר ארוך " * 2000, "economics").split("t=")[1]
+    run(tutor_live.turn(short, ""))
+    run(tutor_live.turn(long, ""))
+    assert "לכ-3 תורות" in prompts[0] and "לכ-10 תורות" in prompts[1]
+    assert "הציגי את השאלה עצמה" in prompts[0]                       # יחידה שהיא פתרון של שאלה
