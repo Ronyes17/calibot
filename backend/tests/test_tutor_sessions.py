@@ -148,11 +148,22 @@ def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
     text = ts.plan_text()
     assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-108 דק')" in text
     assert "כלכלה: 2 מפגשים, סיום משוער 09/12/26" in text and "✅" in text
-    # יחידה שכל השאלות שלה כבר תורגלו לא מתוכננת שוב
+    # יחידה שכל השאלות שלה תורגלו בחופשי עדיין נלמדת במפגש, רק בלי שלב תרגול
     for q in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
         tutor.record_attempt(q["id"], 5)
     ts.rebuild()
-    assert json.loads(sessions()[0]["units"]) == ids[1:4]
+    first = sessions()[0]
+    assert json.loads(first["units"])[0] == ids[0]
+    kinds = [(st["kind"], st.get("unit")) for st in ts.steps(first)]
+    assert ("teach", ids[0]) in kinds and ("practice", ids[0]) not in kinds
+    # חוברת שכל התרגילים שלה נפתרו לא מתוכננת שוב
+    bid, _ = tutor.save_unit("economics", "חוברת תרגילים", "booklet", "תרגילים " * 50)
+    tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+                "correct, explanation, verified, created_at) VALUES ('economics', ?, 'נ', 'mcq', "
+                "'booklet', 'ש', ?, 0, 'ה', 'calc', 'x')", (bid, json.dumps(["1", "2", "3", "4"])))
+    tutor.record_attempt(tutor._one("SELECT MAX(id) AS i FROM tutor_questions")["i"], 5)
+    ts.rebuild()
+    assert bid not in {u for r in sessions() for u in json.loads(r["units"])}
 
 
 def test_warns_when_the_course_ends_after_the_exam(fresh):

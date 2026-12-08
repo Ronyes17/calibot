@@ -187,6 +187,8 @@ def init_tables() -> None:
     tutor_sessions.init_tables()
     from app import tutor_live
     tutor_live.init_tables()
+    from app import tutor_tools
+    tutor_tools.init_tables()
 
 
 def register(owner_chat_id) -> None:

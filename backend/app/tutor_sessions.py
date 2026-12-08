@@ -303,8 +303,10 @@ def remaining_units(code: str, skip: set) -> list[dict]:
             taken.add(twin)
         if u["done"] or u["id"] in skip:
             continue
-        if u["total"] and not (u["mcq"] or u["opened"]):
-            continue                                  # כל השאלות כבר תורגלו
+        # חוברת שכל התרגילים שלה כבר נפתרו נגמרה. יחידת הסבר שהשאלות שלה תורגלו
+        # בחופשי אבל היא עצמה לא נלמדה במפגש עדיין נלמדת (בלי שלב תרגול).
+        if u["total"] and not (u["mcq"] or u["opened"]) and u["kind"] == "booklet":
+            continue
         cost = _unit_cost(u, u["mcq"], u["opened"])
         # יחידה גדולה ממפגש שלם (חוברת עם עשרות תרגילים) נפרסת על כמה מפגשים:
         # בכל מפגש עובדים עליה כמה שנכנס, והיא נשארת בתור עד שהשאלות נגמרות.
