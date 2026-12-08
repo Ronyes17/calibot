@@ -793,6 +793,19 @@ async def start_cards(chat_id: int, exam: Optional[dict] = None) -> str:
     return ""
 
 
+def grade_card(card: dict, grade: int) -> int:
+    """רושם תשובה על כרטיסייה וקובע מתי היא תחזור. מחזיר בעוד כמה ימים."""
+    from app import tutor_fsrs
+    new = tutor_fsrs.schedule(card, grade, tutor._today())
+    tutor._exec(
+        "UPDATE tutor_cards SET interval_days = ?, reps = ?, due = ?, stability = ?, "
+        "difficulty = ?, last_review = ? WHERE id = ?",
+        (new["interval_days"], new["reps"],
+         (tutor._today() + timedelta(days=new["interval_days"])).isoformat(),
+         new["stability"], new["difficulty"], new["last_review"], card["id"]))
+    return new["interval_days"]
+
+
 async def handle_card_callback(callback: dict) -> None:
     chat_id = callback["message"]["chat"]["id"]
     message_id = callback["message"]["message_id"]
@@ -813,15 +826,7 @@ async def handle_card_callback(callback: dict) -> None:
                 {"text": "🤔 בערך", "callback_data": f"tc:g:{cid}:3"},
                 {"text": "❌ לא", "callback_data": f"tc:g:{cid}:0"}]]}})
     elif verb == "g":
-        grade = int(parts[3])
-        from app import tutor_fsrs
-        new = tutor_fsrs.schedule(card, grade, tutor._today())
-        tutor._exec(
-            "UPDATE tutor_cards SET interval_days = ?, reps = ?, due = ?, stability = ?, "
-            "difficulty = ?, last_review = ? WHERE id = ?",
-            (new["interval_days"], new["reps"],
-             (tutor._today() + timedelta(days=new["interval_days"])).isoformat(),
-             new["stability"], new["difficulty"], new["last_review"], card["id"]))
+        grade_card(card, int(parts[3]))
         await tutor._tg("editMessageReplyMarkup", {
             "chat_id": chat_id, "message_id": message_id,
             "reply_markup": {"inline_keyboard": []}})

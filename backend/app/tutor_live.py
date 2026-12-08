@@ -368,7 +368,8 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
         history.append({"r": "s", "x": said})
     reply = await tutor._llm(LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
-        context=live["context"][:MAX_CONTEXT], dialogue=_dialogue(history),
+        context=tutor.fix_terms(live["context"][:MAX_CONTEXT], live["exam"] or ""),
+        dialogue=_dialogue(history),
         pace=_pace(live["context"]), visual=_board_rules()), max_tokens=6000)
     if not reply:
         return {"error": "busy"}
@@ -377,7 +378,7 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     if done and taught < EARLY_TURNS and len(live["context"]) > LONG_CONTEXT:
         done = False                                  # סיום מוקדם מדי: יש עוד חומר ללמד
     marked, visuals = split_visuals(reply.replace("[סוף]", ""))
-    text, parts, cues = lay_out(re.sub(r"[*_#`]", "", marked))
+    text, parts, cues = lay_out(tutor.fix_terms(re.sub(r"[*_#`]", "", marked), live["exam"] or ""))
     if not text:
         return {"error": "busy"}
     if not visuals and len(text) > 300 and not done:  # הסבר בלי לוח: מבקשים המחשה אחת בנפרד
@@ -625,17 +626,69 @@ def day_reset(live: dict) -> dict:
 
 
 def _quiz_question(session: dict, st: dict, seen: list) -> Optional[dict]:
+    from app import tutor_sessions as ts
     marks = ",".join("?" * len(seen)) or "-1"
     if st["kind"] == "review":                        # חזרות שהגיע זמנן, בקורס של המפגש
         return tutor._one(
             "SELECT q.* FROM tutor_questions q JOIN tutor_reviews r ON r.question_id = q.id "
             f"WHERE q.active = 1 AND q.exam = ? AND r.due <= ? AND q.id NOT IN ({marks}) "
-            "ORDER BY r.due LIMIT 1",
+            f"AND {ts.LEARNED} ORDER BY r.due LIMIT 1",
             (session["exam"], tutor._today().isoformat(), *seen))
     return tutor._one(                                # שאלות חדשות על היחידה של השלב
         "SELECT q.* FROM tutor_questions q LEFT JOIN tutor_reviews r ON r.question_id = q.id "
         f"WHERE q.active = 1 AND q.unit_id = ? AND r.question_id IS NULL AND q.id NOT IN ({marks}) "
         "ORDER BY (q.kind != 'mcq'), q.id LIMIT 1", (st.get("unit"), *seen))
+
+
+CARDS_PER_STEP = 12
+
+
+async def day_card(live: dict) -> dict:
+    """הכרטיסייה הבאה של שלב הכרטיסיות. {"none": True} = אין עוד לעכשיו."""
+    from app import tutor_teach
+    live, session, st = _sync_step(live)
+    if not st or st["kind"] != "cards":
+        return {"error": "step"}
+    state = json.loads(live.get("quiz") or "{}")
+    shown, seen = state.get("asked", 0), state.get("seen", [])
+    card = None
+    if state.get("qid"):                              # הדף נטען מחדש: אותה כרטיסייה
+        card = tutor._one("SELECT * FROM tutor_cards WHERE id = ?", (state["qid"],))
+    if card is None and shown < CARDS_PER_STEP:
+        card = tutor_teach._due_card(session["exam"])
+        if card is None and not state.get("made"):    # אין כרטיסיות שמחכות: מכינים מהיחידות שנלמדו
+            state["made"] = True
+            try:
+                await tutor_teach._more_cards(session["exam"])
+            except Exception as exc:
+                logger.warning("הכנת כרטיסיות נכשלה: %s", exc)
+            card = tutor_teach._due_card(session["exam"])
+    state.update(qid=card["id"] if card else None, seen=seen)
+    tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
+                (json.dumps(state), live["token"]))
+    if card is None:
+        return {"none": True, "asked": shown}
+    exam = card["exam"]
+    return {"card": {"id": card["id"], "front": tutor.fix_terms(card["front"], exam),
+                     "back": tutor.fix_terms(card["back"], exam)}, "n": shown + 1}
+
+
+def day_grade(live: dict, cid, grade) -> dict:
+    """ידעתי / בערך / לא: נרשם כמו בטלגרם, והכרטיסייה נכנסת למחזור החזרות."""
+    from app import tutor_teach
+    state = json.loads(live.get("quiz") or "{}")
+    if not state.get("qid") or str(state["qid"]) != str(cid):
+        return {"error": "stale"}
+    if grade not in (0, 3, 5) or isinstance(grade, bool):
+        return {"error": "choice"}
+    card = tutor._one("SELECT * FROM tutor_cards WHERE id = ?", (state["qid"],))
+    if card is None:
+        return {"error": "stale"}
+    days = tutor_teach.grade_card(card, grade)
+    state.update(asked=state.get("asked", 0) + 1, qid=None)
+    tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
+                (json.dumps(state), live["token"]))
+    return {"back": tutor._when(days)}
 
 
 def _plain(text: str) -> str:
@@ -664,7 +717,8 @@ def day_quiz(live: dict) -> dict:
                 (json.dumps({"seen": seen + [q["id"]], "asked": asked, "qid": q["id"]}),
                  live["token"]))
     unit = tutor._one("SELECT title FROM tutor_units WHERE id = ?", (q["unit_id"],)) or {}
-    plain = _plain
+    def plain(text):
+        return tutor.fix_terms(_plain(text), q["exam"])
     return {"q": {"id": q["id"], "stem": plain(q["stem"]),
                   "topic": q.get("topic") or unit.get("title") or "",
                   "options": [plain(o) if isinstance(o, str) else o
@@ -718,7 +772,7 @@ async def day_answer(live: dict, qid, choice, text: str) -> dict:
     quiz.update(asked=quiz.get("asked", 0) + 1, qid=None)
     tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
                 (json.dumps(quiz), live["token"]))
-    return {"right": right, "partial": grade == 3, "feedback": feedback,
+    return {"right": right, "partial": grade == 3, "feedback": tutor.fix_terms(feedback, q["exam"]),
             "correct": q["correct"] if q["kind"] == "mcq" else None,
             "back": tutor._when(days)}
 
@@ -735,6 +789,10 @@ async def day_op(token: str, payload: dict) -> dict:
         return await day_stop(live)
     if op == "quiz":
         return day_quiz(live)
+    if op == "card":
+        return await day_card(live)
+    if op == "grade":
+        return day_grade(live, payload.get("id"), payload.get("grade"))
     if op == "reset":
         return day_reset(live)
     if op == "answer":
@@ -1313,17 +1371,41 @@ function loadStep(j) {
   bubble("note", "שלב " + (j.step + 1) + " מתוך " + j.steps.length + " · " + j.label);
   if (j.kind === "teach") { mode = "teach"; setState("idle"); sendTurn(""); return; }
   if (j.kind === "review" || j.kind === "practice") { mode = "quiz"; nextQuestion(); return; }
+  if (j.kind === "cards") { nextCard(); return; }
   mode = "wait";
   setState("idle", j.kind === "break" ? "הפסקה" : "מוכנה");
   const c = card(j.kind === "break" ? "☕ " + j.label : j.label);
   if (j.kind === "break") countdown(c, j.minutes);
-  if (j.kind === "cards") add(c, "div", "stem", "הכרטיסיות נמצאות בטלגרם: כותבים לניקול 'כרטיסיות'. אפשר גם לדלג ולעשות אותן אחר כך.");
   if (j.kind === "summary") add(c, "div", "stem", "זה סוף המפגש. בלחיצה הוא ייסגר, היחידות יסומנו כנלמדו ותקבל סיכום.");
   action(c, j.kind === "break" ? "חזרתי, ממשיכים ◀" : j.kind === "summary" ? "🏁 סיום המפגש" : "הלאה ◀", goNext, true);
 }
 async function goNext(exam) {
   $("next").disabled = true; setState("thinking", "רגע…");
   loadStep(await day("next", typeof exam === "string" ? {exam} : null));
+}
+async function nextCard() {                          // כרטיסיות: שאלה, להפוך, ולסמן כמה ידעתי
+  mode = "wait"; setState("thinking", "מביאה כרטיסייה…");
+  const j = await day("card");
+  if (j.error) { loadStep(j.error === "step" ? await day("state") : j); return; }
+  setState("idle", "כרטיסיות");
+  if (j.none) {
+    action(card(j.asked ? "סיימת את הכרטיסיות לעכשיו" : "אין כרטיסיות שמחכות"), "לשלב הבא ◀", goNext, true); return;
+  }
+  const c = card("כרטיסייה " + j.n);
+  add(c, "div", "stem", j.card.front);
+  const flip = add(c, "button", "main", "להפוך");
+  flip.onclick = () => {
+    flip.remove();
+    add(c, "div", "fb", j.card.back);
+    const acts = add(c, "div", "acts");
+    [["✅ ידעתי", 5], ["🤔 בערך", 3], ["❌ לא", 0]].forEach(([label, grade]) => action(acts, label, async () => {
+      const r = await day("grade", {id: j.card.id, grade});
+      if (r.error && r.error !== "stale") { bubble("note", r.error === "net" ? "החיבור נכשל. נסה שוב." : (ERR[r.error] || "משהו השתבש.")); acts.querySelectorAll("button").forEach(b => b.disabled = false); return; }
+      if (r.back) add(c, "div", "hd", "🔁 תחזור " + r.back + ".");
+      if (grade === 5) guideCheer();
+      nextCard();
+    }, grade === 5));
+  };
 }
 async function nextQuestion() {
   mode = "quiz"; setState("thinking", "מביאה שאלה…");

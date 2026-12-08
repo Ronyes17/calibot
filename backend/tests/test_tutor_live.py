@@ -583,3 +583,83 @@ def test_page_has_a_side_rail_with_the_lesson_plan_and_a_character_builder():
     for option in ("אישה", "גבר", "ינשופה", "צבע עור", "שיער", "זקן", "משקפיים", "כובע", "בגדים"):
         assert option in page
     assert "cleanLook" in page                                       # מה שנשמר בדפדפן נבדק לפני שהוא מצויר
+
+
+def test_transcription_errors_in_terms_are_fixed_on_the_way_in_and_out(fresh, monkeypatch):
+    assert tutor.fix_terms("גבול אפשרויות התיצרוכת ואקומת התמורה") == "גבול אפשרויות התצרוכת ועקומת התמורה"
+    assert tutor.fix_terms("עקומת העצה זזה, וביקוש ועצה נפגשים", "economics") == \
+        "עקומת ההיצע זזה, וביקוש והיצע נפגשים"
+    assert tutor.fix_terms("יש לי עצה בשבילך", "accounting") == "יש לי עצה בשבילך"   # רק בכלכלה
+    assert tutor.fix_terms("מעצמה והמלצה", "economics") == "מעצמה והמלצה"           # רק מילה שלמה
+    prompts = script(monkeypatch, ["עקומת העצה עולה, וגבול אפשרויות התיצרוכת נשאר. מה דעתך?"])
+    token = tutor_live.create_room(1, "היצע", "בתמלול כתוב: עקומת העצה.", "economics").split("t=")[1]
+    got = run(tutor_live.turn(token, ""))
+    assert "עקומת ההיצע" in prompts[0] and "העצה" not in prompts[0].split("חומר הקורס:")[1]
+    assert "ההיצע" in got["text"] and "התצרוכת" in got["text"] and "העצה" not in " ".join(got["parts"])
+
+
+def test_old_text_style_questions_are_rewritten_once(fresh, monkeypatch):
+    tutor._exec("DELETE FROM tutor_questions")
+    for stem in ("לפי הטקסט, מהו הגורם לקיום מדע הכלכלה?", "מהי עלות אלטרנטיבית של ייצור יחידה?",
+                 "מדוע הטקסט טוען שכסף אינו העיקר?"):
+        tutor._exec(
+            "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+            "correct, explanation, verified, created_at) VALUES ('economics', NULL, 'נ', 'mcq', "
+            "'generated', ?, ?, 1, 'כי המשאבים מוגבלים.', 'calc', 'x')",
+            (stem, json.dumps(["א", "ב", "ג", "ד"])))
+    prompts = script(monkeypatch, [
+        json.dumps({"stem": "מהו הגורם המרכזי לקיומו של מדע הכלכלה?", "explanation": "המחסור."}),
+        json.dumps({"stem": "לפי הטקסט, שוב אותו דבר?", "explanation": "x"})])
+    assert run(tutor.restyle_questions()).startswith("נוסחו מחדש 1")
+    stems = [r["stem"] for r in tutor._rows("SELECT stem FROM tutor_questions ORDER BY id")]
+    assert stems[0] == "מהו הגורם המרכזי לקיומו של מדע הכלכלה?"      # נוסח מחדש
+    assert stems[1] == "מהי עלות אלטרנטיבית של ייצור יחידה?"          # היה בסדר, לא נגעו בו
+    assert stems[2] == "מדוע הטקסט טוען שכסף אינו העיקר?"            # הניסוח החדש לא היה טוב יותר
+    assert len(prompts) == 2 and "התשובה הנכונה: ב" in prompts[0]
+    row = tutor._one("SELECT options, correct FROM tutor_questions ORDER BY id LIMIT 1")
+    assert json.loads(row["options"]) == ["א", "ב", "ג", "ד"] and row["correct"] == 1
+    assert run(tutor.restyle_questions()).startswith("נוסחו מחדש 0") and len(prompts) == 2   # פעם אחת
+
+
+def test_warm_up_reviews_only_what_was_learned_in_sessions(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    unit = tutor._one("SELECT id FROM tutor_units WHERE exam = 'economics' ORDER BY id DESC LIMIT 1")
+    q = tutor._one("SELECT id FROM tutor_questions WHERE unit_id = ?", (unit["id"],))
+    tutor._exec("DELETE FROM tutor_reviews")
+    tutor._exec("DELETE FROM tutor_attempts")
+    tutor.record_attempt(q["id"], 0)                                 # נענתה פעם, על יחידה שעוד לא נלמדה
+    tutor._exec("UPDATE tutor_reviews SET due = '2000-01-01'")
+    assert ts._due_question("economics") is None
+    tutor._exec("INSERT INTO tutor_plan_done (unit_id, at) VALUES (?, 'x')", (unit["id"],))
+    assert ts._due_question("economics")["id"] == q["id"]
+
+
+def test_flashcards_run_inside_the_learning_area(fresh, monkeypatch):
+    from app import tutor_teach
+    ts = day_setup(monkeypatch)
+    script(monkeypatch, ["הסבר. [סוף]"] * 4)
+    for i in range(2):
+        tutor._exec("INSERT INTO tutor_cards (exam, unit_id, front, back, due, created_at) "
+                    "VALUES ('economics', NULL, ?, ?, '2000-01-01', 'x')",
+                    (f"מהי אקומת תמורה {i}?", f"תשובה {i}"))
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+
+    def op(name, **extra):
+        return c.post("/lesson/day", json={"t": t, "op": name, **extra}).json()
+
+    j = op("next")
+    assert op("card")["error"] == "step"                             # רק בשלב הכרטיסיות
+    while j.get("kind") != "cards":
+        j = op("next")
+    first = op("card")
+    assert first["card"]["front"].startswith("מהי עקומת תמורה") and first["n"] == 1   # עם תיקון המונח
+    assert op("card")["card"]["id"] == first["card"]["id"]           # רענון הדף: אותה כרטיסייה
+    assert op("grade", id=first["card"]["id"], grade=7)["error"] == "choice"
+    assert op("grade", id=first["card"]["id"] + 50, grade=5)["error"] == "stale"
+    assert "back" in op("grade", id=first["card"]["id"], grade=5)
+    assert op("grade", id=first["card"]["id"], grade=5)["error"] == "stale"   # לא נרשם פעמיים
+    second = op("card")
+    assert second["card"]["id"] != first["card"]["id"] and second["n"] == 2
+    op("grade", id=second["card"]["id"], grade=5)
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_cards WHERE due > '2001-01-01'")["n"] == 2
