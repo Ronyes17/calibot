@@ -544,10 +544,12 @@ def test_the_board_changes_during_the_turn(fresh, monkeypatch):
     got = run(tutor_live.turn(token, ""))
     assert "{" not in got["text"] and tutor_live.MARK not in got["text"]
     assert all(tutor_live.MARK not in p for p in got["parts"])
-    first, second = got["visuals"]
+    first, second, third = got["visuals"]                            # השנייה נבנית בשני שלבים
     assert (first["part"], first["at"]) == (0, 0.0)                  # הלוח מתמלא מתחילת התור
     assert second["part"] == 1 and 0.3 < second["at"] < 0.7          # והשנייה עולה באמצע ההסבר
-    assert first["id"] != second["id"] and got["visual"]["id"] == second["id"]
+    assert (third["part"], third["at"]) > (second["part"], second["at"])
+    assert len({first["id"], second["id"], third["id"]}) == 3 and got["visual"]["id"] == third["id"]
+    second = third
     page = fresh["client"].get(f"/lesson/visual/{first['id']}", params={"t": token})
     assert page.status_code == 200 and page.content[:4] == b"\x89PNG"
     # רענון הדף מציג את המצב האחרון של הלוח
@@ -663,3 +665,29 @@ def test_flashcards_run_inside_the_learning_area(fresh, monkeypatch):
     assert second["card"]["id"] != first["card"]["id"] and second["n"] == 2
     op("grade", id=second["card"]["id"], grade=5)
     assert tutor._one("SELECT COUNT(*) AS n FROM tutor_cards WHERE due > '2001-01-01'")["n"] == 2
+
+
+def test_a_single_visual_is_built_up_in_stages_across_the_turn(fresh, monkeypatch):
+    two = ('{"type": "chart", "title": "צמיחה", "x": {"label": "X", "name": "מוצר"}, '
+           '"y": {"label": "Y", "name": "מוצר"}, "curves": [{"label": "PPF1", "name": "לפני", '
+           '"points": [[0, 10], [10, 0]]}, {"label": "PPF2", "name": "אחרי", "points": [[0, 20], [20, 0]]}], '
+           '"marks": [{"x": 5, "y": 5, "label": "A", "name": "נקודה"}]}')
+    script(monkeypatch, ["נלמד על צמיחה כלכלית ועל מה שהיא עושה לעקומה.\n[המחשה] " + two + "\n"
+                         + LINE * 16 + "\n\nברור?"])
+    token = tutor_live.create_room(1, "צמיחה", "חומר", "economics").split("t=")[1]
+    got = run(tutor_live.turn(token, ""))
+    cues = [(v["part"], v["at"]) for v in got["visuals"]]
+    assert len(cues) == 3 and cues[0] == (0, 0.0) and cues == sorted(cues)   # עקומה, שתי עקומות, ונקודה
+    assert len({v["id"] for v in got["visuals"]}) == 3
+    # שלבי הבנייה: אותם צירים בכל שלב, והשלב האחרון הוא ההמחשה המלאה
+    kind, spec = tutor_live.split_visuals("[המחשה] " + two)[1][0]
+    built = tutor_live.stages((kind, spec))
+    assert [(len(s["curves"]), len(s["marks"])) for _, s in built] == [(1, 0), (2, 0), (2, 1)]
+    assert all(s["extent"] == {"xs": [0, 20], "ys": [0, 20]} for _, s in built)
+    table = ("table", {"title": "ט", "columns": ["א", "ב"], "rows": [["1", "2"]] * 5})
+    assert [len(s["rows"]) for _, s in tutor_live.stages(table)] == [2, 4, 5]
+    flow = ("flow", {"title": "ת", "steps": ["א", "ב", "ג", "ד"]})
+    assert [len(s["steps"]) for _, s in tutor_live.stages(flow)] == [2, 3, 4]
+    assert tutor_live.stages(("table", {"title": "ט", "columns": [], "rows": [["1"]] * 2})) == \
+        [("table", {"title": "ט", "columns": [], "rows": [["1"]] * 2})]
+    assert tutor.fix_terms("תנועה על הקומה וקומת התמורה", "economics") == "תנועה על העקומה ועקומת התמורה"
