@@ -32,6 +32,7 @@ DAY_LABEL = {v: k for k, v in DAY_NAMES.items()}
 DEFAULTS = {"days": "6,2", "start": "18:00", "end": "20:30", "break": "15", "split": "1"}
 MAX_SPLIT = 3                   # כמה קורסים לכל היותר ביום לימוד אחד
 MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפחות שעה
+MIN_WEIGHTED = 40               # כשהזמנים נאמרו במפורש: לפחות 40 דקות לקורס
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 10                 # כרטיסיות וסיכום
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
@@ -80,19 +81,41 @@ def settings() -> dict:
         split -= 1                                    # היום קצר מדי לכל כך הרבה קורסים
     # יום מחולק: ההפסקה היא בין קורס לקורס, ולא באמצע מפגש
     gap = pause if split > 1 else 0
-    block = (span - gap * (split - 1)) // split
+    usable = span - gap * (split - 1)
+    # חלוקת היום בין הקורסים: לפי משקלים שנאמרו ("שעתיים כלכלה ושעה חשבונאות",
+    # "6 שעות שבועיות כלכלה ו-5 חשבונאות"), ובלעדיהם שווה בשווה
+    weights = _weights(split)
+    if weights:
+        total = sum(weights)
+        blocks = [int(usable * w / total) for w in weights]
+        blocks[0] += usable - sum(blocks)             # השארית לחלק הראשון, שהיום יתמלא
+        if min(blocks) < MIN_WEIGHTED or len(set(weights)) == 1:   # קצר מדי לקורס, או משקלים שווים
+            blocks = [usable // split] * split
+    else:
+        blocks = [usable // split] * split
     inner = pause if split == 1 else 0
     return {"days": days, "start": start, "end": end, "break": pause, "split": split,
-            "block": block, "gap": gap, "inner": inner,
-            "net": max(30, block - inner - WARMUP_MIN - WRAPUP_MIN)}
+            "block": blocks[0], "blocks": blocks, "gap": gap, "inner": inner,
+            "weighted": bool(weights) and len(set(blocks)) > 1,
+            "net": max(30, min(blocks) - inner - WARMUP_MIN - WRAPUP_MIN),
+            "nets": [max(30, b - inner - WARMUP_MIN - WRAPUP_MIN) for b in blocks]}
+
+
+def _weights(split: int) -> list[int]:
+    """המשקלים של חלקי היום, לפי סדר הקורסים. ריק = חלוקה שווה."""
+    from app import tutor_rg
+    raw = tutor_rg.kv_get("plan_weights") or ""
+    weights = [int(w) for w in raw.split(",") if w.strip().isdigit() and int(w) > 0]
+    return weights if len(weights) == split and split > 1 else []
 
 
 def slot_window(day: date, slot: int) -> tuple[datetime, datetime]:
     """מתי החלק הזה של יום הלימוד מתחיל ונגמר."""
     s = settings()
     slot = max(0, min(slot or 0, s["split"] - 1))
-    start = datetime.combine(day, s["start"]) + timedelta(minutes=slot * (s["block"] + s["gap"]))
-    return start, start + timedelta(minutes=s["block"])
+    before = sum(s["blocks"][:slot]) + slot * s["gap"]
+    start = datetime.combine(day, s["start"]) + timedelta(minutes=before)
+    return start, start + timedelta(minutes=s["blocks"][slot])
 
 
 def settings_text() -> str:
@@ -100,6 +123,12 @@ def settings_text() -> str:
     days = " ו".join(DAY_LABEL[d] for d in s["days"])
     if s["split"] > 1:
         pause = f" והפסקה של {s['break']} דק' ביניהם" if s["break"] else ""
+        if s["weighted"]:
+            from app import tutor_teach
+            names = [e["name"] for e in tutor_teach._targets()]
+            parts = ", ".join(f"{names[i] if i < len(names) else f'קורס {i + 1}'} {b} דק'"
+                              for i, b in enumerate(s["blocks"]))
+            return f"ימי {days}, {s['start']:%H:%M}–{s['end']:%H:%M}, בכל יום: {parts}{pause}"
         return (f"ימי {days}, {s['start']:%H:%M}–{s['end']:%H:%M}, {s['split']} קורסים "
                 f"בכל יום (כ-{s['block']} דק' לכל אחד){pause}")
     pause = f", הפסקה של {s['break']} דק' באמצע" if s["break"] else ""
@@ -120,6 +149,49 @@ def _split_request(text: str) -> Optional[int]:
     if len(names) >= 2 and re.search(r"שעה|שעתיים|שעות|דקות|חצי", text):
         return len(names)
     return None
+
+
+def _course_times(text: str) -> list[tuple[str, int]]:
+    """
+    זמן לכל קורס מתוך הניסוח: 'שעתיים כלכלה ושעה וחצי חשבונאות', '6 שעות כלכלה,
+    5 חשבונאות ו-5 מימון'. מספר בלי יחידה יורש את היחידה האחרונה שנאמרה.
+    מחזיר [(קוד קורס, דקות)] לפי סדר הקורסים. ריק = לא נאמרו זמנים לקורסים.
+    """
+    from app import tutor_teach
+    exams = tutor_teach._targets()
+    order = {e["code"]: i for i, e in enumerate(exams)}
+    found = {}
+    for e in exams:
+        words = [w.lstrip("ו") for w in re.split(r"[\s,']+", e["name"]) if len(w.lstrip("ו")) >= 4]
+        for w in words:
+            m = re.search(rf"(^|[\s,ו])(ב|ל)?{re.escape(w)}", text)
+            if m and e["code"] not in found:
+                found[e["code"]] = m.start()
+    if len(found) < 2:
+        return []
+    # לכל קורס: הקטע של הטקסט שלפני שמו (עד שם הקורס הקודם)
+    cuts = sorted(found.items(), key=lambda kv: kv[1])
+    times, unit = {}, None
+    for i, (code, at) in enumerate(cuts):
+        chunk = text[(cuts[i - 1][1] if i else 0):at]
+        chunk = re.sub(r"(ו|,)?\s*(ה)?(שבועיות|בשבוע|שבועי|ביום|בכל יום)", " ", chunk)
+        # ביטוי הזמן האחרון לפני שם הקורס הוא שלו ("4 שעות מ-16:00, שעתיים כלכלה" → שעתיים)
+        hits = list(re.finditer(
+            r"\d{2,3}\s*דק\w*|\d+(?:\.\d+)?\s*שעות(?:\s+וחצי|\s+ורבע)?|שעתיים(?:\s+וחצי|\s+ורבע)?|"
+            r"(?:שלוש|ארבע|חמש)\s+שעות|(?<![\w-])[ובל]?שעה(?:\s+וחצי|\s+ורבע)?(?![\w:])|\d+(?:\.\d+)?(?![\d:.])", chunk))
+        minutes = None
+        if hits:
+            last = re.sub(r"^[ובל](?=שע)", "", hits[-1].group(0))
+            minutes = _duration_minutes(last)
+            if minutes:
+                unit = "דק" if re.search(r"\d{2,3}\s*דק", last) else "שעה"
+            elif unit and re.fullmatch(r"\d+(?:\.\d+)?", last):   # "5 חשבונאות": כמו היחידה הקודמת
+                minutes = round(float(last) * (60 if unit == "שעה" else 1))
+        if minutes:
+            times[code] = minutes
+    if len(times) < 2:
+        return []
+    return sorted(times.items(), key=lambda kv: order[kv[0]])
 
 
 NUMBER_WORDS = {"אחת": 1, "אחד": 1, "פעם": 1, "שתיים": 2, "שתי": 2, "שני": 2, "פעמיים": 2,
@@ -180,6 +252,11 @@ def set_schedule(text: str) -> str:
     duration = None if m else _duration_minutes(text)
     weekly = _weekly(text)
     split = _split_request(text)
+    times = _course_times(text)
+    equal = bool(re.search(r"חלוקה שווה|שווה בשווה|אותו זמן לכל קורס|באופן שווה", text))
+    if times:
+        split = len(times)
+        duration = None
     if split and split > 1 and not m:
         # "שעתיים כלכלה ושעתיים חשבונאות": האורך שנאמר הוא של כל קורס. אורך היום
         # כולו נלקח רק כשהוא נאמר במפורש ("כל יום לימוד 4 שעות").
@@ -187,9 +264,13 @@ def set_schedule(text: str) -> str:
                           r"((\d+(?:\.\d+)?)\s*שעות|שעתיים|שלוש שעות|ארבע שעות|חמש שעות)", text)
         if whole:
             duration = _duration_minutes(whole.group(4))
-        elif duration:
+        elif duration and not times:
             duration = duration * split + current["break"] * (split - 1)
-    if not (days or m or start_only or pause or no_pause or duration or weekly or split):
+    if times and not m and not re.search(r"(יום (ה)?לימוד|יום (ה)?לימודים|מפגש)[^,.]{0,25}?שע", text) \
+            and not re.search(r"שבועי|בשבוע", text):
+        # "שעתיים כלכלה ושעה חשבונאות" בלי שעות ליום: אורך היום הוא הסכום
+        duration = sum(t for _, t in times) + current["break"] * (len(times) - 1)
+    if not (days or m or start_only or pause or no_pause or duration or weekly or split or equal):
         return ("מה לשנות? אפשר ימים, שעות, אורך מפגש והפסקה. למשל:\n"
                 "'ימי לימוד ראשון, שלישי וחמישי 18:00-20:00 הפסקה 10'\n"
                 "'מפגש של שעה וחצי'\n"
@@ -225,6 +306,10 @@ def set_schedule(text: str) -> str:
                 "המפגש או בחרו פחות קורסים ביום.")
     if split:
         tutor_rg.kv_set("plan_split", str(min(split, MAX_SPLIT)))
+    if times:                                         # משקלים לפי הזמנים שנאמרו, בסדר הקורסים
+        tutor_rg.kv_set("plan_weights", ",".join(str(t) for _, t in times))
+    elif equal or (split and split != current["split"]):
+        tutor_rg.kv_set("plan_weights", None)        # חלוקה שווה
     tutor_rg.kv_set("plan_start", f"{start:%H:%M}")
     tutor_rg.kv_set("plan_end", f"{end:%H:%M}")
     if days:
@@ -233,7 +318,7 @@ def set_schedule(text: str) -> str:
         tutor_rg.kv_set("plan_break", "0")
     elif pause:
         tutor_rg.kv_set("plan_break", str(min(int(pause.group(1)), 60)))
-    changed = (days or m or start_only or pause or no_pause or duration or split)
+    changed = (days or m or start_only or pause or no_pause or duration or split or equal)
     return ("עודכן: " if changed else "לא שיניתי עדיין: ") + settings_text() + "." + ask
 
 
@@ -250,6 +335,10 @@ def is_schedule_request(t: str) -> bool:
         return True
     if re.search(r"(כל|בכל) יום (ה)?לימוד(ים)?\s", t) and _split_request(t):
         return True                                   # "כל יום לימוד: שעתיים כלכלה ושעתיים חשבונאות"
+    if re.search(r"חלוקה שווה|שווה בשווה|אותו זמן לכל קורס", t) and re.search(r"קורס|לימוד", t):
+        return True
+    if len(_course_times(t)) >= 2 and re.search(r"שבועי|בשבוע|ביום|בכל יום|לימוד|מפגש|חלוק|שעות", t):
+        return True                                   # "6 שעות שבועיות כלכלה, 5 חשבונאות ו-5 מימון"
     if not (re.search(SCHEDULE_RE, t) and re.search(SCHEDULE_TOPIC, t)):
         return False
     if re.search(ONE_TIME, t):
@@ -277,8 +366,11 @@ def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
     return max(3, round(teach + mcq * MCQ_MIN + opened * OPEN_MIN))
 
 
-def remaining_units(code: str, skip: set) -> list[dict]:
-    """יחידות שעוד לא נלמדו, לפי סדר הקורס, עם הערכת זמן לכל אחת."""
+def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dict]:
+    """
+    יחידות שעוד לא נלמדו, לפי סדר הקורס, עם הערכת זמן לכל אחת. net = הזמן נטו
+    של מפגש אחד של הקורס הזה (ביום מחולק: החלק שלו).
+    """
     rows = tutor._rows(
         "SELECT u.id, u.exam, u.title, u.kind, u.content, u.source, "
         "(SELECT COUNT(*) FROM tutor_questions q WHERE q.unit_id = u.id AND q.active = 1) AS total, "
@@ -293,7 +385,7 @@ def remaining_units(code: str, skip: set) -> list[dict]:
         "WHERE u.exam = ? AND u.kind != 'past_exam' "
         # לפי סדר הקורס באתר; מה שאין לו מקום ידוע (העלאה ידנית) בא אחריו, לפי סדר הקליטה
         "ORDER BY (i.position IS NULL), i.position, u.id", (code,))
-    out, net, taken = [], settings()["net"], set()
+    out, net, taken = [], net or settings()["net"], set()
     for u in rows:
         # סרטון שנקלט פעמיים (ניסיון חוזר) יצר שתי יחידות זהות: מלמדים אחת
         twin = (u["source"], u["title"]) if u["source"] and u["kind"] == "transcript" else None
@@ -364,8 +456,10 @@ def rebuild() -> int:
     for exam in tutor_teach._targets():
         groups = tutor_exam.lesson_groups(exam["code"])
         bucket, used, planned = [], 0, []
-        for unit in remaining_units(exam["code"], skip) + [None]:
-            if unit is None or (bucket and used + unit["minutes"] > s["net"]):
+        # יחידה לא יכולה להיות ארוכה מהחלק של הקורס שלה ביום
+        net = s["nets"][min(len(queues), len(s["nets"]) - 1)]   # החלק של הקורס הזה ביום
+        for unit in remaining_units(exam["code"], skip, net) + [None]:
+            if unit is None or (bucket and used + unit["minutes"] > net):
                 if bucket:
                     planned.append({"exam": exam["code"], "units": [u["id"] for u in bucket],
                                     "minutes": used,
@@ -1053,7 +1147,8 @@ TOOLS = [
         "בנית', גם לקורס אחד); day = להתחיל יום לימודים: שולח קישור לאזור הלמידה בדפדפן, שבו "
         "כל המפגשים של היום ('יום לימודים', 'אזור הלמידה'); start = להריץ את המפגש כאן "
         "בטלגרם ('מתחילים'); skip = לדלג על המפגש הקרוב; set = לשנות ימים, שעות וכמה קורסים "
-        "בכל יום (schedule: 'ראשון ורביעי 16:00-20:00, שעתיים כלכלה ושעתיים חשבונאות')."), {
+        "בכל יום, גם בזמנים שונים לכל קורס (schedule: 'ראשון ורביעי 16:00-20:00, שעתיים כלכלה "
+        "ושעה חשבונאות', או '6 שעות שבועיות כלכלה, 5 חשבונאות ו-5 מימון'; 'חלוקה שווה' מבטל)."), {
         "action": {"type": "string", "enum": ["plan", "day", "start", "skip", "set"]},
         "schedule": {"type": "string", "description": "רק ל-set: ימים, שעות, הפסקה, קורסים ביום"},
         "exam": tutor._EXAM}),
