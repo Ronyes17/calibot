@@ -392,7 +392,15 @@ def day_state(live: dict, summary: str = "") -> dict:
         if nxt is None:
             return {**out, "finished": True}
         gap = ts.settings()["gap"] if json.loads(live.get("studied") or "[]") else 0
-        return {**out, "between": True, "next": nxt["title"], "minutes": gap}
+        # אפשר לפתוח גם בקורס אחר מזה שבתור: המפגש הבא של כל קורס
+        others, seen = [], {nxt["exam"]}
+        for r in tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                             "ORDER BY day, slot"):
+            if r["exam"] not in seen:
+                seen.add(r["exam"])
+                others.append({"exam": r["exam"], "title": r["title"]})
+        return {**out, "between": True, "next": nxt["title"], "minutes": gap,
+                "others": others}
     plan = ts.steps(session)
     i = min(session["step"], len(plan) - 1)
     return {**out, "title": session["title"], "kind": st["kind"], "label": st["label"],
@@ -401,14 +409,19 @@ def day_state(live: dict, summary: str = "") -> dict:
                       for p in plan]}
 
 
-async def day_next(live: dict) -> dict:
-    """'הלאה': השלב הבא; בסוף מפגש — סיכום, ואז המפגש הבא של היום."""
+async def day_next(live: dict, exam: str = "") -> dict:
+    """
+    'הלאה': השלב הבא; בסוף מפגש — סיכום, ואז המפגש הבא של היום. exam = לפתוח
+    את המפגש הבא דווקא בקורס הזה.
+    """
     from app import tutor_sessions as ts
     session = ts.active_session()
     if session is None:
         if (live["blocks"] or 0) <= 0:
             return day_state(live)
-        nxt = _pick_next(live)
+        chosen = tutor._one("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
+                            "AND exam = ? ORDER BY day, slot LIMIT 1", (exam,)) if exam else None
+        nxt = chosen or _pick_next(live)
         if nxt is not None:
             ts.activate(nxt)
         else:
@@ -572,7 +585,7 @@ async def day_op(token: str, payload: dict) -> dict:
         return {"error": "expired"}
     op = str(payload.get("op") or "state")
     if op == "next":
-        return await day_next(live)
+        return await day_next(live, str(payload.get("exam") or "")[:40])
     if op == "stop":
         return await day_stop(live)
     if op == "quiz":
@@ -892,7 +905,9 @@ function loadStep(j) {
     const c = card(j.minutes ? "☕ הפסקה של " + j.minutes + " דקות" : "המפגש הבא");
     add(c, "div", "stem", j.next);
     if (j.minutes) countdown(c, j.minutes);
-    action(c, j.minutes ? "חזרתי, ממשיכים ◀" : "מתחילים ▶", goNext, true); return;
+    action(c, j.minutes ? "חזרתי, ממשיכים ◀" : "מתחילים ▶", goNext, true);
+    (j.others || []).forEach(o => action(c, "במקום זה: " + o.title, () => goNext(o.exam)));
+    return;
   }
   $("title").textContent = j.label;
   bubble("note", "שלב " + (j.step + 1) + " מתוך " + j.steps.length + " · " + j.label);
@@ -906,7 +921,10 @@ function loadStep(j) {
   if (j.kind === "summary") add(c, "div", "stem", "זה סוף המפגש. בלחיצה הוא ייסגר, היחידות יסומנו כנלמדו ותקבל סיכום.");
   action(c, j.kind === "break" ? "חזרתי, ממשיכים ◀" : j.kind === "summary" ? "🏁 סיום המפגש" : "הלאה ◀", goNext, true);
 }
-async function goNext() { $("next").disabled = true; setState("thinking", "רגע…"); loadStep(await day("next")); }
+async function goNext(exam) {
+  $("next").disabled = true; setState("thinking", "רגע…");
+  loadStep(await day("next", typeof exam === "string" ? {exam} : null));
+}
 async function nextQuestion() {
   mode = "quiz"; setState("thinking", "מביאה שאלה…");
   const j = await day("quiz");

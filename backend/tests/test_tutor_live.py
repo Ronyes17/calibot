@@ -460,3 +460,21 @@ def test_speech_part_ends_with_a_short_pause_and_is_not_clipped(monkeypatch):
     assert 1.2 <= len(samples) / rate <= 1.5                         # שנייה ועוד השקט שבסוף
     assert max(abs(v) for v in samples[:rate]) < 30000               # מתחת לעוצמה המרבית
     assert max(abs(v) for v in samples[-int(rate * 0.15):]) < 600    # הסוף שקט
+
+
+def test_learning_area_can_start_with_another_course(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+    j = c.post("/lesson/day", json={"t": t, "op": "state"}).json()
+    assert [o["exam"] for o in j["others"]] == ["accounting"]        # כלכלה בתור, ואפשר גם חשבונאות
+    j = c.post("/lesson/day", json={"t": t, "op": "next", "exam": "accounting"}).json()
+    assert ts.active_session()["exam"] == "accounting" and j["kind"]
+    while j.get("kind"):
+        j = c.post("/lesson/day", json={"t": t, "op": "next"}).json()
+    assert j["between"] and "economics" in j["next"] or "כלכלה" in j["next"]   # אחריה: הקורס שלא נלמד
+    # קורס שאין לו מפגש מתוכנן: נשארים עם הבא בתור
+    run(tutor_live.open_day(1))
+    t = day_token(fresh)
+    c.post("/lesson/day", json={"t": t, "op": "next", "exam": "no-such"})
+    assert ts.active_session()["exam"] == "economics"
