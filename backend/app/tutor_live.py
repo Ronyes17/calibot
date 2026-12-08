@@ -34,11 +34,15 @@ logger = logging.getLogger(__name__)
 
 ROOM_HOURS = 3
 MAX_TEXT = 1500                 # אורך תור של רון
-MAX_SPEAK = 700                 # אורך קטע להקראה
-FIRST_PART = 160                # הקטע הראשון בתשובה: קצר, כדי שהקול יתחיל מהר
-MIN_FIRST = 90                  # אבל לא קצר מדי: הוא מכסה את הזמן שלוקח להכין את הבא
-PART = 420                      # שאר הקטעים
-PART_PAUSE = 0.3                # שניות של שקט בסוף כל קטע הקראה
+MAX_SPEAK = 1000                # אורך קטע להקראה
+# כל קטע מוקלט בנפרד, וכל מעבר בין קטעים נשמע כתפר: הקול נפתח מחדש. לכן
+# מעט קטעים וארוכים: פתיחה קצרה שמתחילה להתנגן מהר, ובזמן שהיא מתנגנת
+# שאר התשובה מוקלט כיחידה אחת, פסקה שלמה ולא משפט-משפט.
+FIRST_PART = 280                # הקטע הראשון בתשובה
+MIN_FIRST = 140                 # ולא קצר מזה: הוא מכסה את הזמן שלוקח להקליט את ההמשך
+PART = 900                      # שאר הקטעים
+PART_PAUSE = 0.35               # שניות של שקט בסוף כל קטע הקראה
+FADE_IN, FADE_OUT = 0.015, 0.08   # כניסה ויציאה רכות: הקלטה שנחתכת בבת אחת נשמעת כנקישה
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_TURNS = 80                  # תקרה לשיעור אחד, נגד לולאה שנתקעה בדפדפן
 DAY_HOURS = 8                   # אזור הלמידה פתוח ליום לימודים שלם
@@ -179,20 +183,29 @@ def _draw(visual: Optional[tuple]) -> Optional[dict]:
 
 def sentences(text: str) -> list[str]:
     """
-    מחלק תשובה לקטעי הקראה. הראשון קצר, כדי שהקול יתחיל מהר; הבאים ארוכים
-    יותר, כי כל תפר בין קטעים נשמע כקטיעה בדיבור.
+    מחלק תשובה לקטעי הקראה: פתיחה קצרה, ואחריה קטעים ארוכים. תפר נופל בין
+    פסקאות כשאפשר, ותמיד בסוף משפט.
     """
     parts, current = [], ""
-    for piece in re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text).strip()):
-        limit = FIRST_PART if not parts else PART
-        # קטע ראשון קצר מדי ("נכון מאוד.") נגמר לפני שהקטע הבא מוכן, ונשמעת שתיקה
-        if not parts and len(current) < MIN_FIRST:
-            limit = PART
-        if current and len(current) + len(piece) + 1 > limit:
+
+    def limit() -> int:
+        return PART if parts or len(current) < MIN_FIRST else FIRST_PART
+
+    for block in re.split(r"\n\s*\n", (text or "").strip()):
+        block = re.sub(r"\s+", " ", block).strip()
+        if not block:
+            continue
+        # פסקה שלא נכנסת בשלמותה לקטע הנוכחי פותחת קטע חדש, במקום להיחצות באמצע
+        if current and len(current) >= MIN_FIRST and len(current) + len(block) + 1 > limit() \
+                and len(block) <= PART:
             parts.append(current)
-            current = piece
-        else:
-            current = f"{current} {piece}".strip()
+            current = ""
+        for piece in re.split(r"(?<=[.!?])\s+", block):
+            if current and len(current) + len(piece) + 1 > limit():
+                parts.append(current)
+                current = piece
+            else:
+                current = f"{current} {piece}".strip()
     return parts + ([current] if current else [])
 
 
@@ -291,18 +304,21 @@ async def speak(text: str) -> Optional[bytes]:
     pcm = None
     if tts.GEMINI_TTS_MODEL:
         for _ in range(2):                            # ניסיון שני לפני מעבר לקול אחר באמצע משפט
-            pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=60.0)
+            pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=90.0)
             if pcm:
                 break
     if not pcm:
         pcm = await tutor_teach._edge_pcm(text)
     if not pcm:
         return None
+    seconds = len(pcm) / 2 / tutor_teach.SAMPLE_RATE
     mp3 = await tutor_teach._ffmpeg(
         ["-f", "s16le", "-ar", str(tutor_teach.SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
-         # מעט מתחת לעוצמה המרבית (בלי עיוות), ונשימה קצרה בסוף: בלעדיה סוף קטע
-         # נדבק לתחילת הקטע הבא
-         "-af", f"volume=-2dB,apad=pad_dur={PART_PAUSE}",
+         # כניסה ויציאה רכות (בלי נקישה בקצוות), מעט מתחת לעוצמה המרבית (בלי
+         # עיוות), ונשימה קצרה בסוף: בלעדיה סוף קטע נדבק לתחילת הקטע הבא
+         "-af", (f"afade=t=in:d={FADE_IN},"
+                 f"afade=t=out:st={max(0.0, seconds - FADE_OUT):.3f}:d={FADE_OUT},"
+                 f"volume=-2dB,apad=pad_dur={PART_PAUSE}"),
          "-c:a", "libmp3lame", "-b:a", "64k", "-f", "mp3", "pipe:1"], pcm)
     if mp3:
         _keep(_audio, key, mp3, 120)
@@ -767,6 +783,7 @@ body.noboard #board{display:none}
 "use strict";
 const T = new URLSearchParams(location.search).get("t") || "";
 const TOPIC = __TOPIC__;
+const ANDROID = /Android/i.test(navigator.userAgent);
 const DAY = __DAY__;            // אזור הלמידה: יום לימודים שלם, שלב אחרי שלב
 let mode = "teach";             // teach | quiz | open | wait — מה השלב הנוכחי דורש
 let teachDone = false;          // ההסבר של השלב הסתיים (אפשר עוד לשמוע שוב או להתחיל מחדש)
@@ -1110,7 +1127,8 @@ function startRecognition(whileSpeaking) {
     else if (state === "listening") {
       // הדפדפן מפסיק להקשיב אחרי כמה שניות של שקט. מי שחושב על התשובה לא צריך ללחוץ שוב:
       // ממשיכים להקשיב עוד כמה סבבים, ורק אז חוזרים ל"מוכנה".
-      if (!stopped && !said && quietRuns < 4) { quietRuns++; startRecognition(false); }
+      // באנדרואיד כל התחלת הקשבה משמיעה צפצוף של המכשיר, אז שם לא מחדשים לבד
+      if (!ANDROID && !stopped && !said && quietRuns < 4) { quietRuns++; startRecognition(false); }
       else setState("idle");
     }
   };
