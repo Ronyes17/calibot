@@ -147,8 +147,9 @@ def test_plan_fills_sessions_by_real_time_on_study_days(fresh):
     assert json.loads(a["units"]) == ids[:3] and json.loads(b["units"]) == ids[3:]
     assert a["minutes"] == 108 <= ts.settings()["net"]
     text = ts.plan_text()
-    assert "יום ראשון 06/12 · כלכלה" in text and "(3 יחידות, כ-108 דק')" in text
-    assert re.search(r"כלכלה: 2 מפגשים \(כ-\d+ שעות לימוד\), סיום משוער 09/12/26", text) and "✅" in text
+    assert "ראשון 06/12\n18:00 · כלכלה · " in text and " · 150 דק'" in text
+    assert "כלכלה: 2 מפגשים · סיום 09/12/26 ✅" in text
+    assert len(text.splitlines()) < 12                                  # הודעה קצרה
     # יחידה שכל השאלות שלה תורגלו בחופשי עדיין נלמדת במפגש, רק בלי שלב תרגול
     for q in tutor._rows("SELECT id FROM tutor_questions WHERE unit_id = ?", (ids[0],)):
         tutor.record_attempt(q["id"], 5)
@@ -171,7 +172,7 @@ def test_warns_when_the_course_ends_after_the_exam(fresh):
     course(n_units=9)
     tutor._exec("UPDATE tutor_exams SET exam_date = '2026-12-08' WHERE code = 'economics'")
     ts.rebuild()
-    assert "אחרי הבחינה" in ts.plan_text() and "צריך עוד יום לימוד" in ts.plan_text()
+    assert "אחרי הבחינה" in ts.plan_text() and "עוד יום לימוד" in ts.plan_text()
 
 
 # ---------------------------------------------------------------- יומן
@@ -207,7 +208,7 @@ def test_without_calendar_the_plan_still_works(fresh, monkeypatch):
     course()
     monkeypatch.setattr(ts, "_calendar", lambda: None)
     text = run(tutor.quick(1, "תוכנית המפגשים"))
-    assert "היומן לא מחובר" in text and "יום ראשון 06/12" in text
+    assert "היומן לא מחובר" in text and "ראשון 06/12" in text
 
 
 # ---------------------------------------------------------------- מפגש מודרך
@@ -342,10 +343,10 @@ def test_plan_request_in_free_wording_and_per_course(fresh):
     for text in ("תציגי לי את תוכנית המפגשים לקורס כלכלה", "מה רשימת השיעורים שבנית בכלכלה?",
                  "תראי לי את המפגשים שתכננת לכלכלה"):
         out = run(tutor.quick(1, text))
-        assert out.startswith("🗓 מפגשי הלימוד — כלכלה"), text
-        assert out.count("· כלכלה —") == 8 and "חשבונאות" not in out
+        assert out.startswith("🗓 תוכנית הלימודים — כלכלה"), text
+        assert out.count(" דק'") == 8 and "חשבונאות" not in out
     out = run(tutor.quick(1, "תוכנית המפגשים"))
-    assert "ועוד 3 מפגשים" in out and "חשבונאות: 1 מפגשים" in out
+    assert "ועוד 5 מפגשים" in out and "חשבונאות: מפגש אחד" in out
     assert tutor_teach._state(1) is None                             # לא נפתח שיעור
     assert not ts.is_plan_request("תלמדי אותי על עקומת התמורה")
 
@@ -380,7 +381,7 @@ def test_schedule_change_wins_over_an_open_lesson(fresh):
     assert tutor.last_assistant(1).startswith("[שיעור]")             # שיעור פתוח
     out = run(tutor.quick(1, "אני רוצה לשנות את אורך השיעור לשעה וחצי ואת התדירות לשלוש פעמים בשבוע"))
     assert out.startswith("עודכן: ימי ראשון ורביעי, 18:00–19:30")
-    assert "לגבי 3 מפגשים בשבוע: באילו ימים?" in out and "🗓 מפגשי הלימוד" in out
+    assert "לגבי 3 מפגשים בשבוע: באילו ימים?" in out and "🗓 תוכנית הלימודים" in out
 
 
 # ---------------------------------------------------------------- יום מחולק בין קורסים
@@ -415,7 +416,7 @@ def test_a_study_day_split_between_two_courses(fresh):
     assert all(len(d) <= 2 for d in days)
     assert not any(st["kind"] == "break" for st in ts.steps(first[0]))   # ההפסקה בין הקורסים
     text = ts.plan_text()
-    assert "16:00–17:52 ·" in text and "18:07–20:00 ·" in text
+    assert "16:00 · כלכלה · " in text and "· 112 דק'" in text and "18:07 · חשבונאות · " in text
     events = sorted(e["start"]["dateTime"] for e in fresh["cal"].events.values())
     assert events[0][11:16] == "16:00" and events[1][11:16] == "18:07" and len(events) == 8
 
@@ -527,8 +528,8 @@ def test_questions_about_the_plan_size_are_answered_from_the_plan(fresh):
         assert ts.is_plan_request(text), text
     assert not ts.is_plan_request("כמה זה 5 כפול 4")
     text = ts.plan_text()
-    assert re.search(r"כלכלה: \d+ מפגשים \(כ-\d+ שעות לימוד\), סיום משוער", text)
-    assert re.search(r"סה\"כ: \d+ מפגשים, כ-\d+ שעות לימוד, \d+ שבועות — מ-\d\d/\d\d/\d\d עד", text)
+    assert re.search(r"כלכלה: \d+ מפגשים · סיום \d\d/\d\d/\d\d", text)
+    assert re.search(r"סה\"כ: \d+ מפגשים · כ-\d+ שעות לימוד · \d+ שבועות \(\d\d/\d\d/\d\d–", text)
 
 
 def test_day_split_by_stated_times_or_equally(fresh):
@@ -611,8 +612,8 @@ def test_old_question_plan_and_brief_defer_to_the_sessions(fresh):
     assert "יעד יומי" in tutor_exam.plan_text()                      # עוד אין מפגשים
     run(ts.refresh())
     text = tutor_exam.plan_text()
-    assert "מפגשי הלימוד" in text and "יעד יומי" not in text
-    assert run(tutor.quick(1, "מה התוכנית לימודים שלי?")).startswith("🗓 מפגשי הלימוד")
+    assert "🗓 תוכנית הלימודים" in text and "יעד יומי" not in text
+    assert run(tutor.quick(1, "מה התוכנית לימודים שלי?")).startswith("🗓 תוכנית הלימודים")
     fresh["clock"]["now"] = datetime(2026, 12, 6, 9, 0, tzinfo=tutor.TZ)   # יום ראשון, יום לימוד
     ts.rebuild()
     assert tutor_exam.today_target_line().startswith("היום מפגש ב-18:00")
@@ -651,3 +652,18 @@ def test_session_titles_name_their_own_topic_and_lessons_start_fresh(fresh):
         assert len({groups[u] for u in json.loads(r["units"])}) == 1, r["title"]
     assert tutor_exam.short_title("שיעור 2 · סדרות תשלומים – מעע\"ס (FVF) וערך עתידי", 34) == \
         "שיעור 2 · סדרות תשלומים – מעע\"ס"
+
+
+
+def test_plan_shows_lesson_number_and_part(fresh):
+    from app import tutor_rg
+    for i in range(10):
+        url = f"https://site.example/p{i}"
+        tutor.save_unit("economics", f"יחידה {i + 1} – נושא {i + 1}", "transcript", f"הסבר {i} " * 4000, url)
+        tutor_rg.mark_processing("economics", "video", url, "l1" if i < 8 else "l2", f"נ{i}")
+    tutor_rg.set_order("economics", [{"url": f"https://site.example/p{i}", "position": i}
+                                     for i in range(10)])
+    ts.rebuild()
+    text = ts.plan_text(exam=tutor._one("SELECT * FROM tutor_exams WHERE code = 'economics'"))
+    assert re.search(r"· שיעור 1 \(חלק 1/\d\) · \d+ דק'", text), text
+    assert "שיעור 1 (חלק 2/2) + שיעור 2" in text
