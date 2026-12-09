@@ -108,6 +108,12 @@ def weekly_text(today: Optional[date] = None) -> str:
             mark = "✅" if margin >= 10 else "⚠️"
             lines.append(f"{ts.SHORT_NAME.get(exam['name'], exam['name'])}: סיום החומר "
                          f"{date.fromisoformat(last):%d/%m/%y} {mark}")
+    try:
+        c = pace_check()
+        if c["late"]:
+            lines += ["", "⚠️ בקצב הנוכחי לא נשאר זמן לחזרות לפני הבחינה. כתוב 'קצב למידה' להצעה."]
+    except Exception:
+        logger.exception("בדיקת קצב נכשלה")
     return "\n".join(lines).strip()
 
 
@@ -325,12 +331,163 @@ def past_exams_text() -> str:
     return "\n".join(lines)
 
 
+# ================================================================ התאמה לקצב הלמידה
+
+LEVEL_ATTEMPTS = 30             # על כמה תשובות אחרונות בקורס נמדדת הרמה
+MAX_EXTRA_MIN = 120             # כמה אפשר להציע להאריך יום לימוד
+
+
+def learner_level(exam_code: Optional[str]) -> str:
+    """slow / normal / fast לפי הדיוק בתשובות האחרונות בקורס (לפחות 8)."""
+    if not exam_code:
+        return "normal"
+    rows = tutor._rows(
+        "SELECT a.grade FROM tutor_attempts a JOIN tutor_questions q ON q.id = a.question_id "
+        "WHERE q.exam = ? ORDER BY a.id DESC LIMIT ?", (exam_code, LEVEL_ATTEMPTS))
+    if len(rows) < 8:
+        return "normal"
+    acc = sum(1 for r in rows if r["grade"] >= 3) / len(rows)
+    return "slow" if acc < 0.6 else "fast" if acc >= 0.85 else "normal"
+
+
+def level_hint(exam_code: Optional[str]) -> str:
+    """שורה להנחיית ההסבר החי: איך ללמד את התלמיד הזה, לפי ההישגים שלו בקורס."""
+    level = learner_level(exam_code)
+    if level == "slow":
+        return (" התאמה לתלמיד: בתרגול האחרון בקורס הזה הוא טעה הרבה. האטי: צעד אחד בכל תור, "
+                "דוגמה מספרית לכל רעיון, ושאלת בדיקה קצרה לפני שממשיכים. מותר להוסיף תור או שניים.")
+    if level == "fast":
+        return (" התאמה לתלמיד: בתרגול האחרון בקורס הזה הוא ענה נכון כמעט על הכול. התקדמי מהר "
+                "יותר: בלי לחזור על מה שברור, ועם שאלות חשיבה ומלכודות של בחינה במקום שאלות שינון.")
+    return ""
+
+
+def pace_check() -> dict:
+    """
+    האם התוכנית מספיקה עד הבחינות, וכמה צריך להוסיף אם לא. לכל קורס: כמה ימי לימוד
+    הוא עוד צריך בקצב הנוכחי מול כמה ימי לימוד יש עד הבחינה פחות ימי החזרה.
+    """
+    from app import tutor_exam, tutor_sessions as ts, tutor_teach
+    s, today = ts.settings(), tutor._today()
+    worst, courses = 0.0, []
+    for exam in tutor_teach._targets():
+        when = tutor._exam_day(exam)[0]
+        rows = tutor._rows("SELECT day FROM tutor_plan_sessions WHERE exam = ? AND kind != 'sim' "
+                           "AND state = 'planned' ORDER BY day", (exam["code"],))
+        if not when or not rows:
+            continue
+        need = len({r["day"] for r in rows})
+        deadline = when - timedelta(days=tutor_exam.RESERVE_DAYS)
+        have = sum(1 for k in range((deadline - today).days + 1)
+                   if (today + timedelta(days=k)).weekday() in s["days"])
+        last = date.fromisoformat(rows[-1]["day"])
+        courses.append({"name": ts.SHORT_NAME.get(exam["name"], exam["name"]), "last": last,
+                        "margin": (when - last).days, "need": need, "have": have})
+        worst = max(worst, need / max(1, have))
+    out = {"courses": courses, "ratio": round(worst, 2), "late": worst > 1.0,
+           "factor": ts.pace()[0], "measured": ts.pace()[1]}
+    if out["late"]:
+        net = sum(s["nets"])
+        extra = int(-(-(worst - 1) * net // 15) * 15)             # עיגול למעלה ל-15 דק'
+        if 0 < extra <= MAX_EXTRA_MIN:
+            end = (datetime.combine(today, s["end"]) + timedelta(minutes=extra)).time()
+            out["extend"] = {"minutes": extra, "end": f"{end:%H:%M}"}
+        more_days = -(-len(s["days"]) * (worst - 1) // 1)
+        free = [d for d in (6, 0, 1, 2, 3) if d not in s["days"]]  # ראשון עד חמישי
+        if 0 < more_days <= len(free):
+            out["add_days"] = free[:int(more_days)]
+    return out
+
+
+WEEKDAYS = {6: "ראשון", 0: "שני", 1: "שלישי", 2: "רביעי", 3: "חמישי", 4: "שישי", 5: "שבת"}
+
+
+def pace_text(check: Optional[dict] = None) -> str:
+    c = check or pace_check()
+    if not c["courses"]:
+        return "אין עדיין תוכנית מפגשים עם תאריך בחינה, אז אין מול מה למדוד קצב."
+    lines = ["⏱ קצב הלמידה מול הבחינות", ""]
+    for x in c["courses"]:
+        mark = "✅" if x["need"] <= x["have"] else "⚠️"
+        lines.append(f"{x['name']}: סיום {x['last']:%d/%m/%y}, {x['margin']} ימים לפני הבחינה {mark}")
+    lines.append("")
+    if c["measured"]:
+        diff = round((c["factor"] - 1) * 100)
+        lines.append(f"הקצב שלך ב-{c['measured']} המפגשים האחרונים: "
+                     + ("כמו ההערכה." if not diff else
+                        f"{'מהיר' if diff < 0 else 'איטי'} ב-{abs(diff)}% מההערכה. התוכנית כבר מותאמת לזה."))
+    else:
+        lines.append("אחרי 3 מפגשים שתסיים, התוכנית תתחיל להתאים את עצמה לקצב שלך בפועל.")
+    if not c["late"]:
+        lines.append("בקצב הנוכחי מספיקים את כל החומר עם זמן לחזרות וסימולציות. אין צורך בשינוי.")
+        return "\n".join(lines)
+    lines.append("בקצב הנוכחי לא נשאר מספיק זמן לחזרות לפני הבחינה. מה יפתור את זה:")
+    if c.get("extend"):
+        lines.append(f"• להאריך כל יום לימוד ב-{c['extend']['minutes']} דקות (עד {c['extend']['end']})")
+    if c.get("add_days"):
+        lines.append("• להוסיף יום לימוד: " + ", ".join(WEEKDAYS[d] for d in c["add_days"]))
+    if not c.get("extend") and not c.get("add_days"):
+        lines.append("• צריך גם יום נוסף וגם ימים ארוכים יותר; כתוב לי את השעות שאתה יכול ואבנה מחדש.")
+    return "\n".join(lines)
+
+
+def _advice_buttons(c: dict) -> list:
+    rows = []
+    if c.get("extend"):
+        rows.append([{"text": f"⏰ להאריך כל יום ב-{c['extend']['minutes']} דק'",
+                      "callback_data": f"tp:h:{c['extend']['minutes']}"}])
+    if c.get("add_days"):
+        days = "".join(str(d) for d in c["add_days"])
+        rows.append([{"text": "📅 להוסיף יום: " + ", ".join(WEEKDAYS[d] for d in c["add_days"]),
+                      "callback_data": f"tp:j:{days}"}])
+    rows.append([{"text": "להשאיר כך", "callback_data": "tp:z:0"}])
+    return rows
+
+
+async def pace_offer(send_with_button) -> str:
+    """פעם בשבוע לכל היותר: אם התוכנית לא מספיקה עד הבחינות, מציעה תוספת בלחיצה."""
+    from app import tutor_rg
+    c = pace_check()
+    if not c["late"]:
+        return "בקצב"
+    week = f"{tutor._today().isocalendar()[0]}-{tutor._today().isocalendar()[1]}"
+    if tutor_rg.kv_get("pace_offered") == week:
+        return "כבר הוצע השבוע"
+    tutor_rg.kv_set("pace_offered", week)
+    await send_with_button(pace_text(c), {"inline_keyboard": _advice_buttons(c)})
+    return "הוצעה תוספת"
+
+
+async def apply_advice(verb: str, value: str) -> str:
+    """h = להאריך את יום הלימוד ב-value דקות; j = להוסיף את ימי השבוע שב-value."""
+    from app import tutor_rg, tutor_sessions as ts
+    s = ts.settings()
+    if verb == "h":
+        if not value.isdigit() or not 0 < int(value) <= MAX_EXTRA_MIN:
+            return "הערך לא תקין."
+        end = (datetime.combine(tutor._today(), s["end"]) + timedelta(minutes=int(value)))
+        if end.date() != tutor._today():
+            return "אי אפשר להאריך מעבר לחצות. עדיף להוסיף יום לימוד."
+        tutor_rg.kv_set("plan_end", f"{end:%H:%M}")
+        done = f"יום הלימוד הוארך עד {end:%H:%M}."
+    else:
+        add = [int(ch) for ch in value if ch.isdigit() and int(ch) in WEEKDAYS]
+        if not add:
+            return "הערך לא תקין."
+        tutor_rg.kv_set("plan_days", ",".join(str(d) for d in sorted(set(s["days"]) | set(add))))
+        done = "נוסף יום לימוד: " + ", ".join(WEEKDAYS[d] for d in add) + "."
+    notes = await ts.refresh()
+    return done + "\n\n" + pace_text() + "".join("\n• " + n for n in notes)
+
+
 # ================================================================ פקודות
 
 WEEKLY_RE = r"^(סיכום שבועי|סיכום השבוע|איך היה השבוע( שלי)?( בלימודים)?)$"
 SHEET_RE = r"(דף|דפי) (ה)?סיכום|סיכום (של )?שיעור \d+"
 LISTEN_RE = r"^(מצב האזנה|שיעורי שמע (לנסיעה|ברצף)|רצף שיעורי שמע)"
 PAST_RE = r"^(בחינות עבר|מבחני עבר|שאלוני עבר)$"
+PACE_RE = (r"^(קצב( ה)?למידה|מה הקצב שלי|(האם )?אני (עומד )?בקצב|(האם )?(אני )?(אספיק|מספיק) "
+           r"(עד|את|לפני) ה?(בחינ|מבח)\S*|צריך (להוסיף|יותר) שעות)\??$")
 
 
 async def quick(chat_id: int, t: str) -> Optional[str]:
@@ -342,4 +499,11 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return start_listening(chat_id, tutor.resolve_exam(t))
     if re.search(PAST_RE, t):
         return past_exams_text()
+    if re.search(PACE_RE, t):
+        c = pace_check()
+        if c["late"]:
+            await tutor._tg("sendMessage", {"chat_id": chat_id, "text": pace_text(c),
+                                            "reply_markup": {"inline_keyboard": _advice_buttons(c)}})
+            return ""
+        return pace_text(c)
     return None

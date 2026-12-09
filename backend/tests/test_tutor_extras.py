@@ -194,3 +194,46 @@ def test_weak_and_sim_sessions_run_in_telegram(fresh, monkeypatch):
         run(ts._finish(1, tutor._one("SELECT * FROM tutor_plan_sessions WHERE id = ?",
                                      (session["id"],)), complete=True))
         assert "המפגש הושלם" in fresh["sent"][-1][1]["text"]
+
+
+def test_teaching_adapts_to_the_learner(fresh):
+    ids = course(n_units=4)
+    assert ex.level_hint("economics") == ""                    # עוד אין מספיק תשובות
+    qs = tutor._rows("SELECT id FROM tutor_questions WHERE exam = 'economics' ORDER BY id")
+    for q in qs[:9]:
+        tutor.record_attempt(q["id"], 0)
+    assert ex.learner_level("economics") == "slow" and "האטי" in ex.level_hint("economics")
+    for _ in range(4):
+        for q in qs[:9]:
+            tutor.record_attempt(q["id"], 5)
+    assert ex.learner_level("economics") == "fast" and "מהר" in ex.level_hint("economics")
+    from app import tutor_live
+    assert "התאמה לתלמיד" in tutor_live._opening_prompt("economics", "נושא", "חומר")
+
+
+def test_pace_advice_offers_more_time_only_when_the_exam_is_at_risk(fresh):
+    course(n_units=40)
+    tutor._exec("UPDATE tutor_exams SET exam_date = '2027-06-01' WHERE code = 'economics'")
+    run(ts.refresh())
+    c = ex.pace_check()
+    assert not c["late"] and "אין צורך בשינוי" in ex.pace_text(c)
+    offers = []
+
+    async def send_with_button(text, keyboard):
+        offers.append((text, keyboard))
+    assert run(ex.pace_offer(send_with_button)) == "בקצב" and not offers
+    last = sessions()[-1]["day"]
+    tutor._exec("UPDATE tutor_exams SET exam_date = ? WHERE code = 'economics'", (last,))
+    c = ex.pace_check()
+    assert c["late"] and (c.get("extend") or c.get("add_days"))
+    assert run(ex.pace_offer(send_with_button)) == "הוצעה תוספת"
+    assert run(ex.pace_offer(send_with_button)) == "כבר הוצע השבוע"
+    text, keyboard = offers[0]
+    assert "מה יפתור את זה" in text
+    data = keyboard["inline_keyboard"][0][0]["callback_data"]
+    before = ts.settings()
+    run(press(data))
+    after = ts.settings()
+    assert after["end"] > before["end"] or len(after["days"]) > len(before["days"])
+    assert sessions()[-1]["day"] < last                        # התוכנית התקצרה
+    assert "קצב הלמידה מול הבחינות" in fresh["sent"][-1][1]["text"]
