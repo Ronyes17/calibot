@@ -35,6 +35,7 @@ MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפ
 MIN_WEIGHTED = 40               # כשהזמנים נאמרו במפורש: לפחות 40 דקות לקורס
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 7                  # כרטיסיות (4) וסיכום (3)
+LESSON_BREAK = 0.75             # מפגש מלא לפחות כך לא פותח שיעור חדש של הקורס
 SLACK = 8                       # יחידה שחורגת מהמפגש בעד כך דקות עדיין נכנסת: הכרטיסיות והסיכום גמישים
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
 # זמן הסבר של יחידה, לפי מדידה של שיעורים חיים אמיתיים: גם יחידה קצרה לוקחת
@@ -116,7 +117,10 @@ def slot_window(day: date, slot: int) -> tuple[datetime, datetime]:
     slot = max(0, min(slot or 0, s["split"] - 1))
     before = sum(s["blocks"][:slot]) + slot * s["gap"]
     start = datetime.combine(day, s["start"]) + timedelta(minutes=before)
-    return start, start + timedelta(minutes=s["blocks"][slot])
+    end = start + timedelta(minutes=s["blocks"][slot])
+    if slot == s["split"] - 1 and s.get("end"):        # החלק האחרון נגמר בסוף היום (בלי שארית עיגול)
+        end = max(end, datetime.combine(day, s["end"]))
+    return start, end
 
 
 def settings_text() -> str:
@@ -424,13 +428,24 @@ def _slots(first: date, include_today: bool):
         day += timedelta(days=1)
 
 
-def _title(exam_name: str, unit_ids: list, groups: dict) -> str:
+def _title(exam_name: str, unit_ids: list, groups: dict, titles: Optional[dict] = None) -> str:
+    """
+    "כלכלה — שיעור 1 · תזוזות של עקומת התמורה". הנושא הוא של היחידה הראשונה במפגש
+    עצמו, לא של תחילת השיעור באתר: שיעור שנפרש על כמה מפגשים מקבל כותרת שונה לכל אחד.
+    """
+    from app import tutor_exam
     labels = list(dict.fromkeys(groups.get(u, "חומר נוסף") for u in unit_ids))
     nums = [int(m.group(1)) for m in (re.match(r"שיעור (\d+)", l) for l in labels) if m]
+    first = (titles or {}).get(unit_ids[0]) if unit_ids else None
+    topic = tutor_exam.short_title(re.sub(r"^(יחידה|פרק)\s*\d+\s*[–\-:]\s*", "", first), 40) \
+        if first else ""
     if nums and len(nums) == len(labels):
         span = f"שיעור {nums[0]}" if len(nums) == 1 else f"שיעורים {nums[0]}–{nums[-1]}"
-        topic = labels[0].split(" · ", 1)[-1] if len(nums) == 1 else ""
+        if not topic and len(nums) == 1:
+            topic = labels[0].split(" · ", 1)[-1]
         return f"{exam_name} — {span}" + (f" · {topic}" if topic else "")
+    if topic:
+        return f"{exam_name} — {topic}"
     return f"{exam_name} — {labels[0]}" + (" ועוד" if len(labels) > 1 else "")
 
 
@@ -471,13 +486,17 @@ def rebuild() -> int:
         n_tracks = max(1, min(len(pending), s["split"]))
         mine = [s["nets"][j] for j in range(s["split"]) if j % n_tracks == k % n_tracks]
         net = min(mine) if mine else s["net"]
+        titles = {u["id"]: u["title"] for u in units}
         for unit in _fit(units, net) + [None]:
-            if unit is None or (bucket and used + unit["minutes"] > net + SLACK):
+            # מפגש שכבר כמעט מלא לא מתחיל שיעור חדש של הקורס: השיעור הבא פותח מפגש
+            new_lesson = unit is not None and bucket and \
+                groups.get(unit["id"]) != groups.get(bucket[-1]["id"]) and used >= net * LESSON_BREAK
+            if unit is None or new_lesson or (bucket and used + unit["minutes"] > net + SLACK):
                 if bucket:
                     planned.append({"exam": exam["code"], "units": [u["id"] for u in bucket],
                                     "minutes": used,
                                     "title": _title(exam["name"], [u["id"] for u in bucket],
-                                                    groups)})
+                                                    groups, titles)})
                 bucket, used = [], 0
             if unit is not None:
                 bucket.append(unit)
@@ -704,10 +723,15 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
     lines.append("")
     for r in rows[:shown]:
         mark = " ▶ פעיל" if r["state"] == "active" else (" 📅" if r["event_id"] else "")
-        hour = (f" {slot_window(date.fromisoformat(r['day']), r['slot'])[0]:%H:%M}"
-                if split > 1 else "")
-        lines.append(f"{_day_label(r['day'])}{hour} · {r['title']} "
-                     f"({len(json.loads(r['units']))} יחידות, כ-{r['minutes']} דק'){mark}")
+        n = len(json.loads(r["units"]))
+        count = "יחידה אחת" if n == 1 else f"{n} יחידות"
+        if split > 1:                                 # החלק של הקורס ביום: מתי עד מתי
+            start, end = slot_window(date.fromisoformat(r["day"]), r["slot"])
+            lines.append(f"{_day_label(r['day'])} {start:%H:%M}–{end:%H:%M} · {r['title']} "
+                         f"({count}){mark}")
+        else:
+            lines.append(f"{_day_label(r['day'])} · {r['title']} "
+                         f"({count}, כ-{r['minutes']} דק'){mark}")
     if len(rows) > shown:
         lines.append(f"ועוד {len(rows) - shown} מפגשים."
                      + ("" if exam else " לרשימה של קורס אחד: 'תוכנית המפגשים בכלכלה'."))
@@ -725,9 +749,11 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
             when = f"{day:%d/%m/%y}" + (" בהערכה" if estimated else "")
             if margin >= tutor_exam.RESERVE_DAYS:
                 line += f" — {margin} ימים לפני הבחינה ({when}). ✅"
-            elif margin >= 0:
+            elif margin > 0:
                 line += (f" — רק {margin} ימים לפני הבחינה ({when}), כמעט בלי זמן "
                          "לסימולציות. ⚠️")
+            elif margin == 0:
+                line += (f" — ביום הבחינה עצמו ({when}), בלי זמן לחזרות ולסימולציות. ⚠️")
             else:
                 line += (f" — {-margin} ימים אחרי הבחינה ({when}). בקצב הזה לא מספיקים; "
                          "צריך עוד יום לימוד בשבוע או מפגשים ארוכים יותר. ⚠️")
