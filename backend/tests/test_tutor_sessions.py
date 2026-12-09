@@ -692,3 +692,32 @@ def test_plan_adapts_to_the_real_pace(fresh):
     assert n == 4 and factor == ts.PACE_MIN                  # 55/117 → לא פחות מהרצפה
     ts.rebuild()
     assert len(sessions()) < before
+
+
+def test_day_range_in_schedule(fresh):
+    ts.set_schedule("ראשון עד חמישי 16:00-20:00")
+    assert ts.settings()["days"] == [6, 0, 1, 2, 3]
+    ts.set_schedule("ימי לימוד שלישי-חמישי")
+    assert ts.settings()["days"] == [1, 2, 3]
+    ts.set_schedule("ראשון ורביעי 16:00 עד 20:00")                    # "עד" של שעות אינו טווח ימים
+    assert ts.settings()["days"] == [6, 2]
+
+
+@pytest.mark.real_sizes
+def test_sessions_never_overrun_their_slot_and_big_units_take_several(fresh):
+    ids = course(n_units=14)
+    uid, _ = tutor.save_unit("economics", "חוברת תרגילים גדולה", "booklet", "תרגילים " * 50)
+    for j in range(40):                                              # 200 דק' של תרגילים
+        tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
+                    "created_at) VALUES ('economics', ?, 'נ', 'open', 'booklet', ?, 'x')",
+                    (uid, f"תרגיל {j}"))
+    course(n_units=6, exam="accounting")
+    ts.set_schedule("ראשון ורביעי 16:00-18:30, שני קורסים בכל יום")
+    ts.rebuild()
+    rows = sessions()
+    for r in rows:
+        start, end = ts.slot_window(datetime.fromisoformat(r["day"]).date(), r["slot"])
+        total = sum(st["minutes"] for st in ts.steps(r))
+        assert total <= (end - start).seconds // 60, (r["title"], total)
+    holding = [r for r in rows if uid in json.loads(r["units"])]
+    assert len(holding) >= 4                                        # 200 דק' לא נספרות כמפגש אחד
