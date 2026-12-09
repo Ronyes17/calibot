@@ -13,6 +13,7 @@
     executors.set_calendar_service(calendar_service)
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
@@ -144,14 +145,14 @@ async def fetch_events(start: datetime, end: datetime) -> list[dict]:
         end = end.replace(tzinfo=TZ)
 
     try:
-        result = service.events().list(
+        result = await asyncio.to_thread(service.events().list(
             calendarId=CAL_ID,
             timeMin=start.isoformat(),
             timeMax=end.isoformat(),
             singleEvents=True,
             orderBy="startTime",
             maxResults=50,
-        ).execute()
+        ).execute)
     except Exception as exc:
         logger.error("שליפת אירועים נכשלה: %s", exc)
         return []
@@ -197,7 +198,7 @@ async def search_events(query: str, days_back: int = 180) -> list[dict]:
 
     now = datetime.now(TZ)
     try:
-        result = service.events().list(
+        result = await asyncio.to_thread(service.events().list(
             calendarId=CAL_ID,
             q=query,
             timeMin=(now - timedelta(days=days_back)).isoformat(),
@@ -205,7 +206,7 @@ async def search_events(query: str, days_back: int = 180) -> list[dict]:
             singleEvents=True,
             orderBy="startTime",
             maxResults=25,
-        ).execute()
+        ).execute)
     except Exception as exc:
         logger.error("חיפוש אירועים נכשל: %s", exc)
         return []
@@ -302,7 +303,8 @@ async def _create_event(payload: dict) -> str:
         body["recurrence"] = [rule]
 
     try:
-        created = service.events().insert(calendarId=CAL_ID, body=body).execute()
+        created = await asyncio.to_thread(
+            service.events().insert(calendarId=CAL_ID, body=body).execute)
     except Exception as exc:
         logger.error("יצירת אירוע נכשלה: %s", exc)
         return "לא הצלחתי לקבוע את האירוע."
@@ -341,9 +343,9 @@ async def _update_event(payload: dict) -> str:
         return "לא היה מה לעדכן."
 
     try:
-        service.events().patch(
+        await asyncio.to_thread(service.events().patch(
             calendarId=CAL_ID, eventId=payload["event_id"], body=body
-        ).execute()
+        ).execute)
         return "עודכן."
     except Exception as exc:
         logger.error("עדכון אירוע נכשל: %s", exc)
@@ -356,9 +358,9 @@ async def _delete_event(payload: dict) -> str:
     if service is None:
         return "צריך לחבר את חשבון גוגל קודם."
     try:
-        service.events().delete(
+        await asyncio.to_thread(service.events().delete(
             calendarId=CAL_ID, eventId=payload["event_id"]
-        ).execute()
+        ).execute)
         return "נמחק."
     except Exception as exc:
         logger.error("מחיקת אירוע נכשלה: %s", exc)
@@ -402,7 +404,8 @@ async def undo(chat_id: int) -> str:
     if service is None:
         return "צריך לחבר את חשבון גוגל קודם."
     try:
-        service.events().delete(calendarId=CAL_ID, eventId=event_id).execute()
+        await asyncio.to_thread(
+            service.events().delete(calendarId=CAL_ID, eventId=event_id).execute)
         return "בוטל."
     except Exception as exc:
         logger.error("ביטול נכשל: %s", exc)
@@ -417,7 +420,7 @@ async def search_events(query: str, months_back: int = 6) -> list[dict]:
     from datetime import timedelta
     now = datetime.now(TZ)
     try:
-        result = service.events().list(
+        result = await asyncio.to_thread(service.events().list(
             calendarId=CAL_ID,
             q=query,
             timeMin=(now - timedelta(days=30 * max(1, months_back))).isoformat(),
@@ -425,7 +428,7 @@ async def search_events(query: str, months_back: int = 6) -> list[dict]:
             singleEvents=True,
             orderBy="startTime",
             maxResults=20,
-        ).execute()
+        ).execute)
     except Exception as exc:
         logger.error("חיפוש אירועים נכשל: %s", exc)
         return []

@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS tutor_questions (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tq_exam ON tutor_questions(exam, active);
+CREATE INDEX IF NOT EXISTS idx_tq_unit ON tutor_questions(unit_id, active, kind);
+CREATE INDEX IF NOT EXISTS idx_tu_exam ON tutor_units(exam, kind);
 CREATE TABLE IF NOT EXISTS tutor_reviews (
     question_id INTEGER PRIMARY KEY,
     ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0,
@@ -155,6 +157,8 @@ CREATE TABLE IF NOT EXISTS tutor_push_log (
     sent_at TEXT NOT NULL, question_id INTEGER NOT NULL,
     answered INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_ta_question ON tutor_attempts(question_id);
+CREATE INDEX IF NOT EXISTS idx_ta_at ON tutor_attempts(at);
 """
 
 

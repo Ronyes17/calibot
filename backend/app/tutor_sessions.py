@@ -362,7 +362,8 @@ def _block(day: str) -> None:
 
 def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
     teach = 0 if unit["kind"] == "booklet" else \
-        min(TEACH_MAX, TEACH_MIN + len(unit["content"]) / TEACH_CHARS)
+        min(TEACH_MAX, TEACH_MIN + (unit["chars"] if "chars" in unit.keys()
+                                    else len(unit["content"])) / TEACH_CHARS)
     return max(3, round(teach + mcq * MCQ_MIN + opened * OPEN_MIN))
 
 
@@ -372,7 +373,7 @@ def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dic
     של מפגש אחד של הקורס הזה (ביום מחולק: החלק שלו).
     """
     rows = tutor._rows(
-        "SELECT u.id, u.exam, u.title, u.kind, u.content, u.source, "
+        "SELECT u.id, u.exam, u.title, u.kind, LENGTH(u.content) AS chars, u.source, "
         "(SELECT COUNT(*) FROM tutor_questions q WHERE q.unit_id = u.id AND q.active = 1) AS total, "
         "(SELECT COUNT(*) FROM tutor_questions q LEFT JOIN tutor_reviews r "
         " ON r.question_id = q.id WHERE q.unit_id = u.id AND q.active = 1 "
@@ -404,8 +405,13 @@ def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dic
         # בכל מפגש עובדים עליה כמה שנכנס, והיא נשארת בתור עד שהשאלות נגמרות.
         out.append({"id": u["id"], "exam": u["exam"], "title": u["title"], "kind": u["kind"],
                     "mcq": u["mcq"], "opened": u["opened"], "minutes": min(cost, net),
-                    "big": cost > net})
+                    "big": cost > net, "cost": cost})
     return out
+
+
+def _fit(units: list[dict], net: int) -> list[dict]:
+    """אותן יחידות, עם האורך המותאם למפגש של net דקות (בלי לשלוף שוב)."""
+    return [dict(u, minutes=min(u["cost"], net), big=u["cost"] > net) for u in units]
 
 
 def _slots(first: date, include_today: bool):
@@ -453,8 +459,9 @@ def rebuild() -> int:
     open_today = [j for j in range(s["split"]) if j not in taken
                   and naive < slot_window(today, j)[0] + timedelta(minutes=45)]
     queues = []                                       # לכל קורס: המפגשים שלו לפי הסדר
-    pending = [e for e in tutor_teach._targets() if remaining_units(e["code"], skip)]
-    for k, exam in enumerate(pending):
+    pending = [(e, remaining_units(e["code"], skip)) for e in tutor_teach._targets()]
+    pending = [(e, units) for e, units in pending if units]
+    for k, (exam, units) in enumerate(pending):
         groups = tutor_exam.lesson_groups(exam["code"])
         bucket, used, planned = [], 0, []
         # יחידה לא יכולה להיות ארוכה מהחלק של הקורס שלה ביום. הקורס ה-k מקבל את
@@ -463,7 +470,7 @@ def rebuild() -> int:
         n_tracks = max(1, min(len(pending), s["split"]))
         mine = [s["nets"][j] for j in range(s["split"]) if j % n_tracks == k % n_tracks]
         net = min(mine) if mine else s["net"]
-        for unit in remaining_units(exam["code"], skip, net) + [None]:
+        for unit in _fit(units, net) + [None]:
             if unit is None or (bucket and used + unit["minutes"] > net):
                 if bucket:
                     planned.append({"exam": exam["code"], "units": [u["id"] for u in bucket],
@@ -557,14 +564,32 @@ def _event_body(session: dict) -> dict:
     }
 
 
-async def _busy(session: dict) -> Optional[str]:
+class _Events:
+    """אירועי היומן לשבועות הקרובים, נשלפים פעם אחת לכל סנכרון (לא קריאה לכל מפגש)."""
+    DAYS = 28
+
+    def __init__(self):
+        self.start = self.end = None
+        self.items: list = []
+
+    async def around(self, start: datetime, end: datetime) -> list:
+        from app import executors
+        if self.start is None or start < self.start or end > self.end:
+            self.start = min(start, tutor._now().replace(hour=0, minute=0, second=0, microsecond=0))
+            self.end = max(end, self.start + timedelta(days=self.DAYS))
+            self.items = await executors.fetch_events(self.start, self.end)
+        return [ev for ev in self.items if ev["start"] < end and ev["end"] > start]
+
+
+async def _busy(session: dict, events: Optional[_Events] = None) -> Optional[str]:
     """שם האירוע שתופס את חלון המפגש, או None כשהוא פנוי."""
     from app import executors
     start, end = (t.replace(tzinfo=tutor.TZ) for t in slot_window(
         date.fromisoformat(session["day"]), session.get("slot") or 0))
     mine = {r["event_id"] for r in tutor._rows(
         "SELECT event_id FROM tutor_plan_sessions WHERE event_id IS NOT NULL")}
-    for ev in await executors.fetch_events(start, end):
+    found = (await events.around(start, end)) if events else await executors.fetch_events(start, end)
+    for ev in found:
         if ev.get("id") in mine or ev.get("colorId") == COLOR_STUDY \
                 or "לימוד" in (ev.get("summary") or ""):
             continue                                  # אירוע לימודים (שלנו או של רון)
@@ -595,12 +620,13 @@ async def sync_calendar() -> list[str]:
             _orphans.remove(event_id)
 
     await asyncio.to_thread(drop_orphans)
+    events = _Events()
     for _ in range(6):                               # דחייה עלולה לחשוף התנגשות נוספת
         moved = False
         for session in tutor._rows(
                 "SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
                 "ORDER BY day, slot LIMIT ?", (ahead,)):
-            clash = await _busy(session)
+            clash = await _busy(session, events)
             if clash:
                 _block(session["day"])
                 notes.append(f"{_day_label(session['day'])}: החלון תפוס ({clash}), "
@@ -650,7 +676,7 @@ async def sync_calendar() -> list[str]:
 
 
 async def refresh() -> list[str]:
-    rebuild()
+    await asyncio.to_thread(rebuild)                  # לא חוסם את שאר הבוט בזמן הבנייה
     return await sync_calendar()
 
 
