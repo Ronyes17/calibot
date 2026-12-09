@@ -660,15 +660,19 @@ async def _call_llm(messages: list) -> Optional[dict]:
     Groq קודם. בכל כישלון (מגבלת קצב, עומס, תקלה) — מיד ל-Gemini ב-Vertex,
     בלי להמתין: עדיף תשובה ממודל אחר מאשר "עומס" בפני המשתמש.
     """
+    import time
     common = dict(messages=messages, tool_choice="auto", max_tokens=4096)
+    t0 = time.monotonic()
     for attempt in ((1, 2) if groq_available() else ()):
         try:
             tools = _groq_tools() if MODEL.startswith("groq/") else TOOLS
-            return await acompletion(model=MODEL, tools=tools, **common)
+            resp = await acompletion(model=MODEL, tools=tools, **common)
+            logger.info("LLM %s: %.1fs", MODEL, time.monotonic() - t0)
+            return resp
         except Exception as exc:
             msg = str(exc)
-            logger.warning("המודל הראשי נכשל (%s): %s", type(exc).__name__,
-                           msg[:200])
+            logger.warning("המודל הראשי נכשל אחרי %.1fs (%s): %s", time.monotonic() - t0,
+                           type(exc).__name__, msg[:200])
             groq_failed(msg)
             # המודל "הזה" שם כלי לא קיים / ארגומנט לא תקין — לרוב חולף בניסיון שני
             if attempt == 1 and "Tool call validation failed" in msg:
@@ -680,7 +684,11 @@ async def _call_llm(messages: list) -> Optional[dict]:
         return None
     try:
         logger.info("עובר למודל גיבוי: %s", FALLBACK_MODEL)
-        return await acompletion(**fallback, tools=TOOLS, **common)
+        t1 = time.monotonic()
+        resp = await acompletion(**fallback, tools=TOOLS, **common)
+        logger.info("LLM %s: %.1fs (סה\"כ %.1fs)", FALLBACK_MODEL, time.monotonic() - t1,
+                    time.monotonic() - t0)
+        return resp
     except Exception as exc:
         logger.error("גם מודל הגיבוי נכשל: %s", str(exc)[:300])
         return None

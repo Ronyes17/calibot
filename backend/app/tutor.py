@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS tutor_questions (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tq_exam ON tutor_questions(exam, active);
+CREATE INDEX IF NOT EXISTS idx_tq_unit ON tutor_questions(unit_id, active, kind);
+CREATE INDEX IF NOT EXISTS idx_tu_exam ON tutor_units(exam, kind);
 CREATE TABLE IF NOT EXISTS tutor_reviews (
     question_id INTEGER PRIMARY KEY,
     ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0,
@@ -155,6 +157,8 @@ CREATE TABLE IF NOT EXISTS tutor_push_log (
     sent_at TEXT NOT NULL, question_id INTEGER NOT NULL,
     answered INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_ta_question ON tutor_attempts(question_id);
+CREATE INDEX IF NOT EXISTS idx_ta_at ON tutor_attempts(at);
 """
 
 
@@ -580,10 +584,12 @@ def _chunks(text: str, size: int = 1500) -> list[str]:
 # בדרך אל המודל ובדרך אל המסך, כדי שהמונח השגוי לא יילמד, יוקרא או יישאל.
 TERM_FIXES = [
     (r"תיצרוכת", "תצרוכת"),
+    (r"[\u0600-\u06FF]+", "לעומת"),                  # מילה ערבית שהמודל שתל ("مقابل")
     (r"(?<![א-ת])([ובלמשכה]{0,2})אקומ(ת|ה|ות)(?![א-ת])", r"\1עקומ\2"),
 ]
 # "היצע" מתומלל לעיתים "עצה". רק בכלכלה, ורק כמילה שלמה.
 ECONOMICS_FIXES = [
+    (r"(?<![א-ת])([ובלמשכה]{0,2})ע?קומת המורה", r"\1עקומת התמורה"),   # "קומת המורה" = עקומת התמורה
     # "עקומה" מתומללת לעיתים "קומה"
     (r"(?<![א-ת])([ובלמשכ]{0,2})הקומה(?![א-ת])", r"\1העקומה"),
     (r"(?<![א-ת])([ובלמשכה]{0,2})קומת (ה)?(תמורה|ביקוש|היצע|עלות|הוצאות)", r"\1עקומת \2\3"),

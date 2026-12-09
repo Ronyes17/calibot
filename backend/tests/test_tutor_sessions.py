@@ -617,3 +617,14 @@ def test_old_question_plan_and_brief_defer_to_the_sessions(fresh):
     ts.rebuild()
     assert tutor_exam.today_target_line().startswith("היום מפגש ב-18:00")
     assert "מפגשים: נלמדו 0 מתוך 6 יחידות, נשארו" in tutor.status_text()
+
+
+def test_cards_step_makes_cards_from_the_sessions_units_first(fresh, monkeypatch):
+    ids = course(n_units=6)
+    made = []
+
+    async def fake_generate(exam, unit):
+        made.append(unit["id"]); return 1
+    monkeypatch.setattr(tutor_teach, "_generate_cards", fake_generate)
+    run(tutor_teach._more_cards("economics", units=[ids[4], ids[3]]))
+    assert sorted(made) == sorted([ids[3], ids[4]])          # לא היחידות הראשונות בקורס
