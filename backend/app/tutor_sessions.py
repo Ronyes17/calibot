@@ -37,11 +37,15 @@ WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 7                  # כרטיסיות (4) וסיכום (3)
 LESSON_BREAK = 0.75             # מפגש מלא לפחות כך לא פותח שיעור חדש של הקורס
 SLACK = 8                       # יחידה שחורגת מהמפגש בעד כך דקות עדיין נכנסת: הכרטיסיות והסיכום גמישים
-MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
+MCQ_MIN, OPEN_MIN = 1.0, 5.0    # דקות לשאלה
+PRACTICE_CAP = 8                # תרגול אמריקאי ליחידת הסבר במפגש; שאר השאלות חוזרות בתרגול המרווח
+WARMUP_SPLIT = 5                # חימום קצר כשיש כמה קורסים ביום (שלושה חימומים ביום)
 # זמן הסבר של יחידה, לפי מדידה של שיעורים חיים אמיתיים: גם יחידה קצרה לוקחת
 # כמה תורות (פתיחה, שאלות, המתנה לתשובה), ומעבר לזה הזמן גדל עם אורך התמלול.
-TEACH_MIN, TEACH_MAX = 6, 25
-TEACH_CHARS = 1500              # תווים של תמלול לכל דקה נוספת
+TEACH_MIN, TEACH_MAX = 4, 25
+# הסבר של ניקול: כ-3/4 מאורך הסרטון (מדברים ~750 תווי תמלול לדקה, וההסבר מתמצת)
+TEACH_CHARS = 1000              # תווים של תמלול לכל דקת הסבר
+PACE_MIN, PACE_MAX = 0.6, 1.5   # תיקון לפי הקצב בפועל, בגבולות האלה
 CALENDAR_AHEAD = 4              # כמה מפגשים קרובים נכתבים ליומן
 MAX_SESSIONS = 400
 COLOR_STUDY = "3"
@@ -99,8 +103,8 @@ def settings() -> dict:
     return {"days": days, "start": start, "end": end, "break": pause, "split": split,
             "block": blocks[0], "blocks": blocks, "gap": gap, "inner": inner,
             "weighted": bool(weights) and len(set(blocks)) > 1,
-            "net": max(30, min(blocks) - inner - WARMUP_MIN - WRAPUP_MIN),
-            "nets": [max(30, b - inner - WARMUP_MIN - WRAPUP_MIN) for b in blocks]}
+            "net": max(30, min(blocks) - inner - _warmup(split) - WRAPUP_MIN),
+            "nets": [max(30, b - inner - _warmup(split) - WRAPUP_MIN) for b in blocks]}
 
 
 def _weights(split: int) -> list[int]:
@@ -365,11 +369,44 @@ def _block(day: str) -> None:
 
 # ================================================================ בניית התוכנית
 
-def _unit_cost(unit: dict, mcq: int, opened: int) -> int:
-    teach = 0 if unit["kind"] == "booklet" else \
-        min(TEACH_MAX, TEACH_MIN + (unit["chars"] if "chars" in unit.keys()
-                                    else len(unit["content"])) / TEACH_CHARS)
-    return max(3, round(teach + mcq * MCQ_MIN + opened * OPEN_MIN))
+def _warmup(split: int) -> int:
+    return WARMUP_MIN if split <= 1 else WARMUP_SPLIT
+
+
+def pace() -> tuple[float, int]:
+    """
+    כמה זמן מפגש לוקח בפועל לעומת התכנון: היחס החציוני במפגשים האחרונים שהושלמו
+    (לפחות 3, וזמנים סבירים). (1.0, 0) עד שיש מספיק מפגשים.
+    """
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'done' "
+                       "AND started_at IS NOT NULL AND finished_at IS NOT NULL "
+                       "ORDER BY finished_at DESC LIMIT 8")
+    s = settings()
+    ratios = []
+    for r in rows:
+        try:
+            took = (datetime.fromisoformat(r["finished_at"]) -
+                    datetime.fromisoformat(r["started_at"])).total_seconds() / 60
+        except ValueError:
+            continue
+        planned = r["minutes"] + _warmup(s["split"]) + WRAPUP_MIN
+        if 10 <= took <= planned * 3:                 # מפגש שנזנח לשעות או נסגר מיד לא נספר
+            ratios.append(took / planned)
+    if len(ratios) < 3:
+        return 1.0, 0
+    ratios.sort()
+    mid = ratios[len(ratios) // 2]
+    return max(PACE_MIN, min(PACE_MAX, mid)), len(ratios)
+
+
+def _unit_cost(unit: dict, mcq: int, opened: int, factor: float = 1.0) -> int:
+    if unit["kind"] == "booklet":
+        teach, practice = 0, mcq * MCQ_MIN + opened * OPEN_MIN
+    else:
+        chars = unit["chars"] if "chars" in unit.keys() else len(unit["content"])
+        teach = min(TEACH_MAX, max(TEACH_MIN, chars / TEACH_CHARS))
+        practice = min(PRACTICE_CAP, mcq * MCQ_MIN) + opened * OPEN_MIN
+    return max(3, round((teach + practice) * factor))
 
 
 def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dict]:
@@ -392,6 +429,7 @@ def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dic
         # לפי סדר הקורס באתר; מה שאין לו מקום ידוע (העלאה ידנית) בא אחריו, לפי סדר הקליטה
         "ORDER BY (i.position IS NULL), i.position, u.id", (code,))
     out, net, taken = [], net or settings()["net"], set()
+    factor = pace()[0]
     for u in rows:
         # סרטון שנקלט פעמיים (ניסיון חוזר) יצר שתי יחידות זהות: מלמדים אחת
         twin = (u["source"], u["title"]) if u["source"] and u["kind"] == "transcript" else None
@@ -405,7 +443,7 @@ def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dic
         # בחופשי אבל היא עצמה לא נלמדה במפגש עדיין נלמדת (בלי שלב תרגול).
         if u["total"] and not (u["mcq"] or u["opened"]) and u["kind"] == "booklet":
             continue
-        cost = _unit_cost(u, u["mcq"], u["opened"])
+        cost = _unit_cost(u, u["mcq"], u["opened"], factor)
         # יחידה גדולה ממפגש שלם (חוברת עם עשרות תרגילים) נפרסת על כמה מפגשים:
         # בכל מפגש עובדים עליה כמה שנכנס, והיא נשארת בתור עד שהשאלות נגמרות.
         out.append({"id": u["id"], "exam": u["exam"], "title": u["title"], "kind": u["kind"],
@@ -812,6 +850,10 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
         hours = sum(r["minutes"] for r in rows) / 60
         lines.append(f"סה\"כ: {len(rows)} מפגשים · כ-{hours:.0f} שעות לימוד · {weeks} שבועות "
                      f"({first:%d/%m/%y}–{last:%d/%m/%y})")
+        factor, n = pace()
+        if n:
+            lines.append(f"הזמנים מותאמים לקצב שלך ב-{n} המפגשים האחרונים "
+                         f"({'מהר' if factor < 1 else 'לאט'} ב-{abs(round((factor - 1) * 100))}% מההערכה).")
     if late:
         lines.append("כדי להספיק: עוד יום לימוד בשבוע או מפגשים ארוכים יותר.")
     for note in notes or []:
@@ -835,7 +877,7 @@ def steps(session: dict) -> list[dict]:
     out = []
     if _due_question(session["exam"]) or tutor_teach._open_mistakes(session["exam"]):
         out.append({"kind": "review", "label": "חימום: חזרה על מה שכבר למדת",
-                    "minutes": WARMUP_MIN})           # במפגש הראשון אין על מה לחזור: ישר ללמוד
+                    "minutes": _warmup(s["split"])})  # במפגש הראשון אין על מה לחזור: ישר ללמוד
     half, used, paused = session["minutes"] / 2, 0, not s["inner"]
     for uid in ids:
         unit = by_id.get(uid)
@@ -846,6 +888,9 @@ def steps(session: dict) -> list[dict]:
                         "minutes": s["break"]})
             paused = True
         questions = unit["mcq"] + unit["opened"]
+        if unit["kind"] != "booklet" and unit["mcq"] * MCQ_MIN > PRACTICE_CAP:
+            unit = {**unit, "mcq": int(PRACTICE_CAP / MCQ_MIN)}   # השאר בתרגול המרווח
+            questions = unit["mcq"] + unit["opened"]
         practice = round(unit["mcq"] * MCQ_MIN + unit["opened"] * OPEN_MIN)
         if unit["big"]:                               # רק מה שנכנס במפגש אחד
             per = practice / max(questions, 1)
