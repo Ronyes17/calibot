@@ -323,7 +323,7 @@ def test_a_unit_bigger_than_a_session_is_spread_over_several(fresh):
     only = sessions()[0]
     assert only["minutes"] == net
     step = [st for st in ts.steps(only) if st["kind"] == "practice"][0]
-    assert step["label"].startswith(f"תרגול: {net // 5} שאלות") and step["minutes"] == net
+    assert step["label"].startswith(f"תרגול: {net // 5} שאלות") and step["minutes"] == 5 * (net // 5)
     fresh["clock"]["now"] = datetime(2026, 12, 6, 18, 0, tzinfo=tutor.TZ)
     run(tutor.quick(1, "מתחילים"))
     sid = ts.active_session()["id"]
