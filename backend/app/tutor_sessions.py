@@ -707,66 +707,113 @@ def _day_label(day: str) -> str:
     return f"יום {DAY_LABEL[d.weekday()]} {d:%d/%m}"
 
 
+SHORT_NAME = {"סטטיסטיקה ומימון": "מימון"}
+
+
+def _parts(exam_code: str) -> dict:
+    """
+    session id -> "שיעור 3 (חלק 2/4)": מספר השיעור בקורס, ואיזה חלק ממנו המפגש
+    (שיעור באתר שנפרש על כמה מפגשים). נספר על כל המפגשים של הקורס, גם שהושלמו.
+    """
+    from app import tutor_exam
+    groups = tutor_exam.lesson_groups(exam_code)
+    rows = tutor._rows("SELECT id, units FROM tutor_plan_sessions WHERE exam = ? "
+                       "AND state != 'missed' ORDER BY day, slot, id", (exam_code,))
+    keys = {}
+    for r in rows:
+        nums = []
+        for u in json.loads(r["units"]):
+            m = re.match(r"שיעור (\d+)", groups.get(u, ""))
+            if m and int(m.group(1)) not in nums:
+                nums.append(int(m.group(1)))
+        keys[r["id"]] = tuple(nums)
+    total = {}                                        # שיעור -> בכמה מפגשים הוא נלמד
+    for k in keys.values():
+        for n in k:
+            total[n] = total.get(n, 0) + 1
+    seen, out = {}, {}
+    for sid, k in keys.items():
+        labels = []
+        for n in k:
+            seen[n] = seen.get(n, 0) + 1
+            labels.append(f"שיעור {n}" + (f" (חלק {seen[n]}/{total[n]})" if total[n] > 1 else ""))
+        out[sid] = " + ".join(labels) or "חומר נוסף"
+    return out
+
+
+def _length(r: dict) -> int:
+    start, end = slot_window(date.fromisoformat(r["day"]), r["slot"])
+    return int((end - start).total_seconds() // 60)
+
+
 def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
-    """exam = רק המפגשים של קורס אחד, ואז מוצגים יותר מהם."""
+    """
+    הודעה קצרה: לכל מפגש שעה, קורס, מספר שיעור ואורך; בסוף שורה לכל קורס.
+    exam = רק המפגשים של קורס אחד, ואז מוצגים יותר מהם.
+    """
     from app import tutor_exam, tutor_teach
     rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state IN ('planned', 'active') "
                        "ORDER BY day, slot, id")
     if exam:
         rows = [r for r in rows if r["exam"] == exam["code"]]
-    split = settings()["split"]
-    shown = 15 if exam else 6 * split
-    lines = [f"🗓 מפגשי הלימוד{' — ' + exam['name'] if exam else ''} — {settings_text()}"]
+    lines = [f"🗓 תוכנית הלימודים{' — ' + exam['name'] if exam else ''}"]
     if not rows:
         lines.append("אין מה לתכנן כרגע: או שאין עדיין חומר, או שעברת על הכול.")
-        return "\n".join(lines)
-    lines.append("")
-    for r in rows[:shown]:
-        mark = " ▶ פעיל" if r["state"] == "active" else (" 📅" if r["event_id"] else "")
-        n = len(json.loads(r["units"]))
-        count = "יחידה אחת" if n == 1 else f"{n} יחידות"
-        if split > 1:                                 # החלק של הקורס ביום: מתי עד מתי
-            start, end = slot_window(date.fromisoformat(r["day"]), r["slot"])
-            lines.append(f"{_day_label(r['day'])} {start:%H:%M}–{end:%H:%M} · {r['title']} "
-                         f"({count}){mark}")
+        return "\n".join(lines + ["• " + n for n in notes or []])
+    names = {e["code"]: SHORT_NAME.get(e["name"], e["name"]) for e in tutor_teach._targets()}
+    parts = {}
+    for code in {r["exam"] for r in rows}:
+        parts.update(_parts(code))
+    days = list(dict.fromkeys(r["day"] for r in rows))
+    shown_days = days[:CALENDAR_AHEAD] if not exam else days
+    shown = [r for r in rows if r["day"] in shown_days][:15 if exam else 99]
+    day = None
+    for r in shown:
+        if not exam and r["day"] != day:
+            day = r["day"]
+            lines += ["", _day_label(day).replace("יום ", "")]
+        start = slot_window(date.fromisoformat(r["day"]), r["slot"])[0]
+        mark = " ▶" if r["state"] == "active" else ""
+        what = parts.get(r["id"], "")
+        if exam:
+            lines.append(f"{_day_label(r['day']).replace('יום ', '')} {start:%H:%M} · {what} · "
+                         f"{_length(r)} דק'{mark}")
         else:
-            lines.append(f"{_day_label(r['day'])} · {r['title']} "
-                         f"({count}, כ-{r['minutes']} דק'){mark}")
-    if len(rows) > shown:
-        lines.append(f"ועוד {len(rows) - shown} מפגשים."
-                     + ("" if exam else " לרשימה של קורס אחד: 'תוכנית המפגשים בכלכלה'."))
+            lines.append(f"{start:%H:%M} · {names.get(r['exam'], r['exam'])} · {what} · "
+                         f"{_length(r)} דק'{mark}")
+    if len(rows) > len(shown):
+        lines += ["", f"ועוד {len(rows) - len(shown)} מפגשים"
+                  + ("" if exam else " ('תוכנית המפגשים בכלכלה' לקורס אחד)")]
     lines.append("")
+    late = False
     for ex in ([exam] if exam else tutor_teach._targets()):
         mine = [r for r in rows if r["exam"] == ex["code"]]
         if not mine:
             continue
         last = date.fromisoformat(mine[-1]["day"])
-        day, estimated = tutor._exam_day(ex)
-        hours = sum(r["minutes"] for r in mine) / 60
-        line = f"{ex['name']}: {len(mine)} מפגשים (כ-{hours:.0f} שעות לימוד), סיום משוער {last:%d/%m/%y}"
-        if day:
-            margin = (day - last).days
-            when = f"{day:%d/%m/%y}" + (" בהערכה" if estimated else "")
+        count = "מפגש אחד" if len(mine) == 1 else f"{len(mine)} מפגשים"
+        line = f"{SHORT_NAME.get(ex['name'], ex['name'])}: {count} · סיום {last:%d/%m/%y}"
+        when, estimated = tutor._exam_day(ex)
+        if when:
+            margin = (when - last).days
             if margin >= tutor_exam.RESERVE_DAYS:
-                line += f" — {margin} ימים לפני הבחינה ({when}). ✅"
+                line += f" ✅ {margin} ימים לפני הבחינה"
             elif margin > 0:
-                line += (f" — רק {margin} ימים לפני הבחינה ({when}), כמעט בלי זמן "
-                         "לסימולציות. ⚠️")
+                line += f" ⚠️ רק {margin} ימים לפני הבחינה"
             elif margin == 0:
-                line += (f" — ביום הבחינה עצמו ({when}), בלי זמן לחזרות ולסימולציות. ⚠️")
+                line += " ⚠️ ביום הבחינה"
             else:
-                line += (f" — {-margin} ימים אחרי הבחינה ({when}). בקצב הזה לא מספיקים; "
-                         "צריך עוד יום לימוד בשבוע או מפגשים ארוכים יותר. ⚠️")
+                line += f" ⚠️ {-margin} ימים אחרי הבחינה"
+            late = late or margin < tutor_exam.RESERVE_DAYS
         lines.append(line)
     if not exam and len(rows) > 1:                      # שורת סיכום לכל התוכנית
         first, last = date.fromisoformat(rows[0]["day"]), date.fromisoformat(rows[-1]["day"])
         weeks = max(1, round(((last - first).days + 1) / 7))
         hours = sum(r["minutes"] for r in rows) / 60
-        lines.append(f"סה\"כ: {len(rows)} מפגשים, כ-{hours:.0f} שעות לימוד, {weeks} שבועות — "
-                     f"מ-{first:%d/%m/%y} עד {last:%d/%m/%y}.")
-    lines.append("")
-    lines.append(f"📅 = נכתב ליומן ({CALENDAR_AHEAD} ימי הלימוד הקרובים). לפתיחה: "
-                 "'יום לימודים' שולח קישור לאזור הלמידה, ו'מתחילים' מריץ את המפגש כאן בטלגרם.")
+        lines.append(f"סה\"כ: {len(rows)} מפגשים · כ-{hours:.0f} שעות לימוד · {weeks} שבועות "
+                     f"({first:%d/%m/%y}–{last:%d/%m/%y})")
+    if late:
+        lines.append("כדי להספיק: עוד יום לימוד בשבוע או מפגשים ארוכים יותר.")
     for note in notes or []:
         lines.append("• " + note)
     return "\n".join(lines)
