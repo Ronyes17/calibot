@@ -415,7 +415,7 @@ def test_a_study_day_split_between_two_courses(fresh):
     assert all(len(d) <= 2 for d in days)
     assert not any(st["kind"] == "break" for st in ts.steps(first[0]))   # ההפסקה בין הקורסים
     text = ts.plan_text()
-    assert "16:00 ·" in text and "18:07 ·" in text
+    assert "16:00–17:52 ·" in text and "18:07–20:00 ·" in text
     events = sorted(e["start"]["dateTime"] for e in fresh["cal"].events.values())
     assert events[0][11:16] == "16:00" and events[1][11:16] == "18:07" and len(events) == 8
 
@@ -628,3 +628,26 @@ def test_cards_step_makes_cards_from_the_sessions_units_first(fresh, monkeypatch
     monkeypatch.setattr(tutor_teach, "_generate_cards", fake_generate)
     run(tutor_teach._more_cards("economics", units=[ids[4], ids[3]]))
     assert sorted(made) == sorted([ids[3], ids[4]])          # לא היחידות הראשונות בקורס
+
+
+def test_session_titles_name_their_own_topic_and_lessons_start_fresh(fresh):
+    """שיעור שנפרש על כמה מפגשים: כל מפגש עם הנושא שלו; מפגש כמעט מלא לא פותח שיעור חדש."""
+    from app import tutor_exam, tutor_rg
+    for i in range(12):
+        url = f"https://site.example/u{i}"
+        lesson = "l1" if i < 9 else "l2"
+        tutor.save_unit("economics", f"יחידה {i + 1} – נושא מספר {i + 1} של הקורס", "transcript",
+                        "הסבר " * 1200, url)
+        tutor_rg.mark_processing("economics", "video", url, lesson, f"נושא {i}")
+    tutor_rg.set_order("economics", [{"url": f"https://site.example/u{i}", "position": i}
+                                     for i in range(12)])
+    ts.rebuild()
+    rows = sessions()
+    titles = [r["title"] for r in rows]
+    assert len(set(titles)) == len(titles), titles             # לא אותה כותרת שוב ושוב
+    assert titles[0].startswith("כלכלה — שיעור 1 · נושא מספר 1")
+    groups = tutor_exam.lesson_groups("economics")
+    for r in rows:                                             # כל מפגש בתוך שיעור אחד
+        assert len({groups[u] for u in json.loads(r["units"])}) == 1, r["title"]
+    assert tutor_exam.short_title("שיעור 2 · סדרות תשלומים – מעע\"ס (FVF) וערך עתידי", 34) == \
+        "שיעור 2 · סדרות תשלומים – מעע\"ס"

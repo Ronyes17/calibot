@@ -53,6 +53,16 @@ def init_tables() -> None:
 
 # ================================================================ שיעורים
 
+def short_title(title: str, limit: int = 40) -> str:
+    """כותרת מקוצרת בגבול מילה, בלי סוגריים שנפתחו ולא נסגרו ("מעע"ס (FVF")."""
+    t = re.sub(r"\s+", " ", title or "").strip()
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0] if " " in t[:limit] else t[:limit]
+    while t.count("(") > t.count(")"):
+        t = t[:t.rindex("(")].rstrip()
+    return t.rstrip(" -–—·,:") or (title or "").strip()[:limit]
+
+
 def lesson_groups(exam: str) -> dict:
     """
     unit_id -> שם קבוצה לפירוט ("שיעור 3 · ביקוש והיצע"). יחידות שהגיעו
@@ -72,8 +82,7 @@ def lesson_groups(exam: str) -> dict:
             out[r["id"]] = "בחינות עבר"
         elif r["lesson"]:
             if r["lesson"] not in labels:
-                title = re.sub(r"\s+", " ", r["title"]).strip()
-                labels[r["lesson"]] = f"שיעור {len(labels) + 1} · {title[:26]}"
+                labels[r["lesson"]] = f"שיעור {len(labels) + 1} · {short_title(r['title'], 30)}"
             out[r["id"]] = labels[r["lesson"]]
         else:
             out[r["id"]] = "חומר נוסף"
