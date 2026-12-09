@@ -658,9 +658,16 @@ def day_state(live: dict, summary: str = "") -> dict:
     live, session, st = _sync_step(live)
     out = {"summary": summary, "blocks": live["blocks"] or 0}
     if session is None:
+        studied = json.loads(live.get("studied") or "[]")
+        if (live["blocks"] or 0) <= 0 and not studied:
+            # היום "נסגר" בלי שנלמד בו כלום (לחיצה על 'מספיק' לפני שהתחלנו): הוא עדיין פתוח
+            tutor._exec("UPDATE tutor_live SET blocks = ? WHERE token = ?",
+                        (ts.settings()["split"], live["token"]))
+            live = room(live["token"]) or live
+            out["blocks"] = live["blocks"] or 0
         nxt = _pick_next(live) if (live["blocks"] or 0) > 0 else None
         if nxt is None:
-            return {**out, "finished": True}
+            return {**out, "finished": True, "more": ts.next_planned() is not None}
         gap = ts.settings()["gap"] if json.loads(live.get("studied") or "[]") else 0
         # אפשר לפתוח גם בקורס אחר מזה שבתור: המפגש הבא של כל קורס
         others, seen = [], {nxt["exam"]}
@@ -669,8 +676,19 @@ def day_state(live: dict, summary: str = "") -> dict:
             if r["exam"] not in seen:
                 seen.add(r["exam"])
                 others.append({"exam": r["exam"], "title": r["title"]})
+        agenda, taken = [], set()                     # מה מחכה היום: מפגש לכל חלק, עם השלבים שלו
+        rows = [nxt] + [r for r in tutor._rows(
+            "SELECT * FROM tutor_plan_sessions WHERE state = 'planned' ORDER BY day, slot")
+            if r["id"] != nxt["id"]]
+        for r in rows:
+            if r["exam"] in taken or r["exam"] in studied or len(agenda) >= (live["blocks"] or 0):
+                continue
+            taken.add(r["exam"])
+            agenda.append({"title": r["title"],
+                           "steps": [{"label": p["label"], "minutes": p["minutes"]}
+                                     for p in ts.steps(r)]})
         return {**out, "between": True, "next": nxt["title"], "minutes": gap,
-                "others": others}
+                "others": others, "agenda": agenda}
     plan = ts.steps(session)
     i = min(session["step"], len(plan) - 1)
     return {**out, "title": session["title"], "kind": st["kind"], "label": st["label"],
@@ -716,10 +734,20 @@ async def day_stop(live: dict) -> dict:
     """'מספיק להיום': מה שלא הספקנו חוזר לתור."""
     from app import tutor_sessions as ts
     session = ts.active_session()
-    if session is None:
-        tutor._exec("UPDATE tutor_live SET blocks = 0 WHERE token = ?", (live["token"],))
+    if session is None:                               # אין מפגש פתוח: אין מה לעצור, ושום דבר לא נרשם
+        if json.loads(live.get("studied") or "[]"):
+            tutor._exec("UPDATE tutor_live SET blocks = 0 WHERE token = ?", (live["token"],))
         return day_state(room(live["token"]) or live)
     return await _end_block(live, session, complete=False)
+
+
+def day_more(live: dict) -> dict:
+    """אחרי שהיום הסתיים: עוד מפגש אחד, מהבא בתור."""
+    from app import tutor_sessions as ts
+    if ts.active_session() is None and ts.next_planned() is not None:
+        tutor._exec("UPDATE tutor_live SET blocks = 1, studied = '[]' WHERE token = ?",
+                    (live["token"],))
+    return day_state(room(live["token"]) or live)
 
 
 def day_reset(live: dict) -> dict:
@@ -914,6 +942,8 @@ async def day_op(token: str, payload: dict) -> dict:
         return await day_next(live, str(payload.get("exam") or "")[:40])
     if op == "stop":
         return await day_stop(live)
+    if op == "more":
+        return day_more(live)
     if op == "quiz":
         return day_quiz(live)
     if op == "card":
@@ -1052,6 +1082,7 @@ body{padding-right:var(--rail)}
 #rail button.dayonly{display:none}body.day #rail button.dayonly{display:flex}
 #rail button i{font-style:normal;font-size:1.35rem}
 #rail button.on{background:#2a3157;color:var(--ink)}
+#steps li.sub{list-style:none;margin-inline-start:14px;color:var(--dim);font-size:.9em}
 @media (max-width:600px){#rail button span{display:none}}
 #drawer{position:fixed;top:0;bottom:0;right:var(--rail);width:min(340px,calc(100vw - var(--rail) - 16px));background:var(--card);border-left:1px solid #2a3157;z-index:19;transform:translateX(calc(100% + var(--rail)));transition:transform .25s ease;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
 #drawer.open{transform:none}
@@ -1563,8 +1594,14 @@ function action(parent, label, fn, main) {
   return b;
 }
 function renderAgenda(j) {
-  $("blockTitle").textContent = j.title || "";
+  $("blockTitle").textContent = j.title || (j.agenda ? "המפגשים של היום" : j.finished ? "יום הלימודים הסתיים" : "");
+  $("stop").style.display = j.steps ? "" : "none";    // 'מספיק להיום' רק כשיש מפגש פתוח
   const ol = $("steps"); ol.textContent = "";
+  (j.agenda || []).forEach(a => {                     // בין מפגשים: מה מחכה, עם השלבים
+    const li = document.createElement("li"); li.className = "cur"; li.textContent = a.title; ol.appendChild(li);
+    a.steps.forEach(st => { const s = document.createElement("li"); s.className = "sub";
+      s.textContent = st.label + " (" + st.minutes + " דק')"; ol.appendChild(s); });
+  });
   (j.steps || []).forEach((st, i) => {
     const li = document.createElement("li");
     li.textContent = st.label + " (" + st.minutes + " דק')";
@@ -1608,7 +1645,9 @@ function loadStep(j) {
   if (j.summary) bubble("t", j.summary);
   if (j.finished) {
     mode = "wait"; $("title").textContent = "יום הלימודים הסתיים"; $("next").disabled = true;
-    setState("done", "סיימנו להיום"); bubble("note", "אפשר לסגור את הדף. הסיכום נשלח גם לטלגרם."); return;
+    setState("done", "סיימנו להיום"); bubble("note", "אפשר לסגור את הדף. הסיכום נשלח גם לטלגרם.");
+    if (j.more) action(card("רוצה להמשיך?"), "ללמוד עוד מפגש ▶", async () => { state = "idle"; loadStep(await day("more")); }, true);
+    return;
   }
   $("next").disabled = false;
   if (j.between) {
