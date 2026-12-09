@@ -783,7 +783,7 @@ async def _more_cards(exam_code: str = "", units: Optional[list] = None) -> bool
             "WHERE u.exam = ? AND u.kind != 'past_exam' "
             "AND u.id NOT IN (SELECT unit_id FROM tutor_card_units) "
             f"ORDER BY {mine}practiced DESC, (i.position IS NULL), i.position, u.id LIMIT 2",
-            (*(units or []), code))
+            (code, *(units or [])))
         units = None                                  # רק לקורס של המפגש
         for unit in units_rows:
             n = await _generate_cards(exam, unit)
