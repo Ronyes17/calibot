@@ -191,7 +191,7 @@ def _next_unanswered(sim_id: int, after: int) -> Optional[int]:
     return later[0] if later else rows[0]
 
 
-async def start_sim(chat_id: int, exam_text: str = "") -> str:
+async def start_sim(chat_id: int, exam_text: str = "", cap_minutes: int = 0) -> str:
     """מתחיל סימולציה (או ממשיך אחת פתוחה). מחזיר "" כשנשלחה שאלה."""
     await sim_tick(chat_id)
     sim = active_sim(chat_id)
@@ -221,6 +221,8 @@ async def start_sim(chat_id: int, exam_text: str = "") -> str:
                 f"לסימולציה (צריך לפחות {SIM_MIN_QUESTIONS}).")
     minutes = exam.get("minutes") or 150
     full = exam.get("questions") or 20
+    if cap_minutes and cap_minutes < minutes:         # סימולציה בתוך מפגש: חלק יחסי מהבחינה
+        ids = ids[:max(SIM_MIN_QUESTIONS, round(full * cap_minutes / minutes))]
     if len(ids) < full:                 # מאגר קטן: זמן יחסי למספר השאלות
         minutes = max(15, round(minutes * len(ids) / full))
     now = tutor._now()

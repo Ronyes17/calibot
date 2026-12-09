@@ -194,6 +194,8 @@ def init_tables() -> None:
     tutor_live.init_tables()
     from app import tutor_tools
     tutor_tools.init_tables()
+    from app import tutor_extras
+    tutor_extras.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -1774,6 +1776,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     ordered = await tutor_order.quick(chat_id, t)
     if ordered is not None:
         return ordered
+    from app import tutor_extras                      # סיכום שבועי, דפי סיכום, מצב האזנה
+    extra = await tutor_extras.quick(chat_id, t)
+    if extra is not None:
+        return extra
     # בקשות על המפגשים עצמם (לראות את התוכנית, לשנות ימים ושעות) קודמות לכל
     # השאר — כולל שיעור שפתוח כרגע, שאחרת היה בולע אותן כתשובה.
     reply = (await tutor_sessions.quick(chat_id, t)

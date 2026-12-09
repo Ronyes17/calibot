@@ -36,6 +36,8 @@ MIN_WEIGHTED = 40               # כשהזמנים נאמרו במפורש: לפ
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 7                  # כרטיסיות (4) וסיכום (3)
 LESSON_BREAK = 0.75             # מפגש מלא לפחות כך לא פותח שיעור חדש של הקורס
+WEAK_EVERY = 8                  # אחרי כל כך הרבה מפגשי לימוד בקורס: מפגש חזרה על נקודות חולשה
+SIMS_PER_COURSE = 4             # סימולציות אחרי סיום החומר של קורס, עד יום הבחינה
 SLACK = 0                       # בלי חריגה: מפגש לא ארוך מהחלק שלו ביום
 MCQ_MIN, OPEN_MIN = 1.0, 5.0    # דקות לשאלה
 PRACTICE_CAP = 8                # תרגול אמריקאי ליחידת הסבר במפגש; שאר השאלות חוזרות בתרגול המרווח
@@ -68,6 +70,8 @@ def init_tables() -> None:
         conn.executescript(SCHEMA)
     # slot = החלק ביום הלימוד (0 = הראשון), כשיום מחולק בין כמה קורסים
     tutor.add_columns("tutor_plan_sessions", {"slot": "INTEGER NOT NULL DEFAULT 0"})
+    # kind: learn = חומר חדש | weak = חזרה על נקודות חולשה | sim = סימולציה
+    tutor.add_columns("tutor_plan_sessions", {"kind": "TEXT NOT NULL DEFAULT 'learn'"})
 
 
 # ================================================================ הגדרות
@@ -384,7 +388,7 @@ def pace() -> tuple[float, int]:
     כמה זמן מפגש לוקח בפועל לעומת התכנון: היחס החציוני במפגשים האחרונים שהושלמו
     (לפחות 3, וזמנים סבירים). (1.0, 0) עד שיש מספיק מפגשים.
     """
-    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'done' "
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'done' AND kind = 'learn' "
                        "AND started_at IS NOT NULL AND finished_at IS NOT NULL "
                        "ORDER BY finished_at DESC LIMIT 8")
     s = settings()
@@ -476,12 +480,28 @@ def _fit(units: list[dict], net: int) -> list[dict]:
 
 
 def _slots(first: date, include_today: bool):
-    s, blocked = settings(), _blocked()
+    s, blocked, extra = settings(), _blocked(), extra_days()
     day = first if include_today else first + timedelta(days=1)
     while True:
-        if day.weekday() in s["days"] and day.isoformat() not in blocked:
+        if (day.weekday() in s["days"] or day.isoformat() in extra) \
+                and day.isoformat() not in blocked:
             yield day
         day += timedelta(days=1)
+
+
+def extra_days() -> set:
+    """ימי השלמה חד-פעמיים (מפגש שהוחמץ והושלם ביום שאינו יום לימוד)."""
+    from app import tutor_rg
+    try:
+        days = json.loads(tutor_rg.kv_get("plan_extra") or "[]")
+    except ValueError:
+        days = []
+    return {d for d in days if d >= tutor._today().isoformat()}
+
+
+def add_extra_day(day: str) -> None:
+    from app import tutor_rg
+    tutor_rg.kv_set("plan_extra", json.dumps(sorted(extra_days() | {day})))
 
 
 def _title(exam_name: str, unit_ids: list, groups: dict, titles: Optional[dict] = None) -> str:
@@ -503,6 +523,20 @@ def _title(exam_name: str, unit_ids: list, groups: dict, titles: Optional[dict] 
     if topic:
         return f"{exam_name} — {topic}"
     return f"{exam_name} — {labels[0]}" + (" ועוד" if len(labels) > 1 else "")
+
+
+def _sims_left(exam: dict) -> int:
+    """כמה סימולציות עוד מתוכננות לקורס (רק לקורס שיש לו תאריך בחינה ושאלות)."""
+    if not SIMS_PER_COURSE or not tutor._exam_day(exam)[0]:
+        return 0
+    done = tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_sessions WHERE exam = ? "
+                      "AND kind = 'sim' AND state IN ('done', 'partial', 'active')",
+                      (exam["code"],))["n"]
+    started = tutor._one("SELECT 1 AS x FROM tutor_plan_done d JOIN tutor_units u "
+                         "ON u.id = d.unit_id WHERE u.exam = ? LIMIT 1", (exam["code"],))
+    has_units = tutor._one("SELECT 1 AS x FROM tutor_units WHERE exam = ? "
+                           "AND kind != 'past_exam' LIMIT 1", (exam["code"],))
+    return max(0, SIMS_PER_COURSE - done) if (started or has_units) else 0
 
 
 def rebuild() -> int:
@@ -532,7 +566,9 @@ def rebuild() -> int:
                   and naive < slot_window(today, j)[0] + timedelta(minutes=45)]
     queues = []                                       # לכל קורס: המפגשים שלו לפי הסדר
     pending = [(e, remaining_units(e["code"], skip)) for e in tutor_teach._targets()]
-    pending = [(e, units) for e, units in pending if units]
+    sims_left = {e["code"]: _sims_left(e) for e, _ in pending}
+    pending = [(e, units) for e, units in pending if units or sims_left[e["code"]]]
+    exam_days = {e["code"]: tutor._exam_day(e)[0] for e, _ in pending}
     for k, (exam, units) in enumerate(pending):
         groups = tutor_exam.lesson_groups(exam["code"])
         bucket, used, planned = [], 0, []
@@ -557,6 +593,23 @@ def rebuild() -> int:
             if unit is not None:
                 bucket.append(unit)
                 used += unit["minutes"]
+        if WEAK_EVERY:                                # מפגש חולשות אחרי כל כמה מפגשי לימוד
+            done_learn = tutor._one(
+                "SELECT COUNT(*) AS n FROM tutor_plan_sessions WHERE exam = ? AND kind = 'learn' "
+                "AND state = 'done' AND id > COALESCE((SELECT MAX(id) FROM tutor_plan_sessions "
+                "WHERE exam = ? AND kind = 'weak' AND state IN ('done', 'partial')), 0)",
+                (exam["code"], exam["code"]))["n"]
+            mixed, count = [], done_learn
+            for p in planned:
+                mixed.append(p)
+                count += 1
+                if count % WEAK_EVERY == 0 and p is not planned[-1]:
+                    mixed.append({"exam": exam["code"], "units": [], "minutes": net, "kind": "weak",
+                                  "title": f"{exam['name']} — חזרה על נקודות חולשה"})
+            planned = mixed
+        for i in range(sims_left[exam["code"]]):      # אחרי החומר: סימולציות עד הבחינה
+            planned.append({"exam": exam["code"], "units": [], "minutes": net, "kind": "sim",
+                            "title": f"{exam['name']} — סימולציה"})
         if planned:
             queues.append(planned)
     # יום מחולק: כל חלק שייך לקורס אחר, לפי סדר הקורסים. קורס שהסתיים מפנה את
@@ -568,6 +621,10 @@ def rebuild() -> int:
         tracks = queues[:s["split"]]
         for j in (open_today if day == today else range(s["split"])):
             track = tracks[j % len(tracks)]
+            # סימולציה ביום הבחינה או אחריו כבר לא רלוונטית
+            while track and track[0].get("kind") == "sim" and \
+                    exam_days.get(track[0]["exam"]) and day >= exam_days[track[0]["exam"]]:
+                track.pop(0)
             if track:
                 placed.append((day.isoformat(), j, track.pop(0)))
         queues = [q for q in queues if q]
@@ -576,10 +633,10 @@ def rebuild() -> int:
         for day, slot, p in placed:
             before = old.pop((day, slot), None) or {}
             conn.execute(
-                "INSERT INTO tutor_plan_sessions (exam, day, slot, units, minutes, title, "
-                "event_id, event_sig, notified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO tutor_plan_sessions (exam, day, slot, units, minutes, title, kind, "
+                "event_id, event_sig, notified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (p["exam"], day, slot, json.dumps(p["units"]), p["minutes"], p["title"],
-                 before.get("event_id"), before.get("event_sig"),
+                 p.get("kind", "learn"), before.get("event_id"), before.get("event_sig"),
                  before.get("notified") or 0))
     _orphans.extend(r["event_id"] for r in old.values() if r["event_id"])
     return len(placed)
@@ -773,8 +830,11 @@ def _parts(exam_code: str) -> dict:
     """
     from app import tutor_exam
     groups = tutor_exam.lesson_groups(exam_code)
-    rows = tutor._rows("SELECT id, units FROM tutor_plan_sessions WHERE exam = ? "
+    rows = tutor._rows("SELECT id, units, kind FROM tutor_plan_sessions WHERE exam = ? "
                        "AND state != 'missed' ORDER BY day, slot, id", (exam_code,))
+    special = {r["id"]: ("🧪 סימולציה" if r["kind"] == "sim" else "🎯 חזרת חולשות")
+               for r in rows if (r["kind"] or "learn") != "learn"}
+    rows = [r for r in rows if r["id"] not in special]
     keys = {}
     for r in rows:
         nums = []
@@ -794,6 +854,7 @@ def _parts(exam_code: str) -> dict:
             seen[n] = seen.get(n, 0) + 1
             labels.append(f"שיעור {n}" + (f" (חלק {seen[n]}/{total[n]})" if total[n] > 1 else ""))
         out[sid] = " + ".join(labels) or "חומר נוסף"
+    out.update(special)
     return out
 
 
@@ -843,12 +904,20 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
     lines.append("")
     late = False
     for ex in ([exam] if exam else tutor_teach._targets()):
-        mine = [r for r in rows if r["exam"] == ex["code"]]
-        if not mine:
+        every = [r for r in rows if r["exam"] == ex["code"]]
+        mine = [r for r in every if (r.get("kind") or "learn") != "sim"]
+        sims = len(every) - len(mine)
+        if not every:
+            continue
+        if not mine:                                  # החומר נגמר: נשארו רק סימולציות
+            lines.append(f"{SHORT_NAME.get(ex['name'], ex['name'])}: החומר הושלם ✅ · "
+                         f"עוד {sims} סימולציות עד הבחינה")
             continue
         last = date.fromisoformat(mine[-1]["day"])
         count = "מפגש אחד" if len(mine) == 1 else f"{len(mine)} מפגשים"
         line = f"{SHORT_NAME.get(ex['name'], ex['name'])}: {count} · סיום {last:%d/%m/%y}"
+        if sims:
+            line += f" · ואז {sims} סימולציות"
         when, estimated = tutor._exam_day(ex)
         if when:
             margin = (when - last).days
@@ -863,10 +932,11 @@ def plan_text(notes: Optional[list] = None, exam: Optional[dict] = None) -> str:
             late = late or margin < tutor_exam.RESERVE_DAYS
         lines.append(line)
     if not exam and len(rows) > 1:                      # שורת סיכום לכל התוכנית
-        first, last = date.fromisoformat(rows[0]["day"]), date.fromisoformat(rows[-1]["day"])
+        study = [r for r in rows if (r.get("kind") or "learn") != "sim"] or rows
+        first, last = date.fromisoformat(study[0]["day"]), date.fromisoformat(study[-1]["day"])
         weeks = max(1, round(((last - first).days + 1) / 7))
-        hours = sum(r["minutes"] for r in rows) / 60
-        lines.append(f"סה\"כ: {len(rows)} מפגשים · כ-{hours:.0f} שעות לימוד · {weeks} שבועות "
+        hours = sum(r["minutes"] for r in study) / 60
+        lines.append(f"סה\"כ: {len(study)} מפגשים · כ-{hours:.0f} שעות לימוד · {weeks} שבועות "
                      f"({first:%d/%m/%y}–{last:%d/%m/%y})")
         factor, n = pace()
         if n:
@@ -888,6 +958,16 @@ def steps(session: dict) -> list[dict]:
     """
     if session.get("plan"):
         return json.loads(session["plan"])            # מפגש פעיל: השלבים לא זזים באמצע
+    kind = session.get("kind") or "learn"
+    if kind == "sim":
+        return [{"kind": "sim", "minutes": session["minutes"] + WRAPUP_MIN,
+                 "label": "סימולציה בתנאי בחינה: שעון, בלי משוב עד ההגשה"}]
+    if kind == "weak":
+        minutes = max(10, session["minutes"])
+        return [{"kind": "weak", "minutes": minutes, "n": max(5, int(minutes / 1.5)),
+                 "label": "חזרה על נקודות חולשה: שאלות שטעית בהן ונושאים חלשים"},
+                {"kind": "cards", "label": "כרטיסיות: מושגים ונוסחאות", "minutes": 4},
+                {"kind": "summary", "label": "סיכום המפגש", "minutes": 3}]
     s = settings()
     ids = json.loads(session["units"])
     by_id = {u["id"]: u for u in remaining_units(session["exam"], set())}
@@ -938,7 +1018,8 @@ def agenda_lines(session: dict) -> list[str]:
 
 
 ICONS = {"review": "🔁", "teach": "🎓", "practice": "✍️", "break": "☕", "cards": "🃏",
-         "summary": "🏁"}
+         "summary": "🏁", "weak": "🎯", "sim": "🧪"}
+
 
 
 async def _send_step(chat_id: int, session: dict) -> None:
@@ -1043,6 +1124,16 @@ async def _run_step(chat_id: int, session: dict, st: dict) -> None:
             await tutor.send_question(chat_id, q)
         else:
             reply = "אין שאלות חדשות על היחידה הזאת. אפשר לעבור הלאה."
+    elif st["kind"] == "weak":
+        q = weak_question(session["exam"])
+        if q:
+            await tutor.send_question(chat_id, q)
+        else:
+            reply = "אין כרגע שאלות חולשה לחזור עליהן. אפשר לעבור הלאה."
+    elif st["kind"] == "sim":
+        from app import tutor_exam
+        exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (session["exam"],))
+        reply = await tutor_exam.start_sim(chat_id, exam["name"], cap_minutes=st["minutes"])
     elif st["kind"] == "cards":
         reply = await tutor_teach.start_cards(chat_id, tutor._one(
             "SELECT * FROM tutor_exams WHERE code = ?", (session["exam"],)),
@@ -1055,6 +1146,27 @@ async def _run_step(chat_id: int, session: dict, st: dict) -> None:
 # (תרגול חופשי, בדיקות) לא צריכה לפתוח מפגש על חומר אחר.
 LEARNED = ("(q.unit_id IS NULL OR EXISTS "
            "(SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = q.unit_id))")
+
+
+def weak_question(code: str, seen: tuple = ()) -> Optional[dict]:
+    """
+    שאלה לחזרת חולשות: קודם שאלות שנכשלת בהן (הכי קשות קודם), אחר כך שאלות שעוד לא
+    ראית מהיחידות שבהן הדיוק שלך הכי נמוך.
+    """
+    marks = ",".join("?" * len(seen)) or "-1"
+    q = tutor._one(
+        "SELECT q.* FROM tutor_questions q JOIN tutor_reviews r ON r.question_id = q.id "
+        f"WHERE q.active = 1 AND q.exam = ? AND q.id NOT IN ({marks}) "
+        "AND (r.lapses > 0 OR r.ease < 2.3) ORDER BY r.lapses DESC, r.ease, r.due LIMIT 1",
+        (code, *seen))
+    if q:
+        return q
+    return tutor._one(
+        "SELECT q.* FROM tutor_questions q LEFT JOIN tutor_reviews r ON r.question_id = q.id "
+        f"WHERE q.active = 1 AND q.exam = ? AND r.question_id IS NULL AND q.id NOT IN ({marks}) "
+        "AND q.unit_id IN (SELECT q2.unit_id FROM tutor_attempts a JOIN tutor_questions q2 "
+        " ON q2.id = a.question_id WHERE q2.exam = ? GROUP BY q2.unit_id "
+        " HAVING AVG(a.grade >= 3) < 0.7) ORDER BY q.id LIMIT 1", (code, *seen, code))
 
 
 def _due_question(code: str) -> Optional[dict]:
@@ -1078,6 +1190,11 @@ def pick_for_session(exam_code: str, exclude: Optional[int]) -> Optional[dict]:
     אין מפגש כזה או שהשאלות של היחידה נגמרו (ואז הבחירה הרגילה ממשיכה).
     """
     session = active_session()
+    if session and (session.get("kind") or "learn") == "weak" and \
+            (not exam_code or exam_code == session["exam"]):
+        plan = steps(session)
+        if plan[min(session["step"], len(plan) - 1)]["kind"] == "weak":
+            return weak_question(session["exam"], (exclude or -1,))
     if not session or not session["cur_unit"]:
         return None
     if exam_code and exam_code != session["exam"]:
@@ -1150,6 +1267,10 @@ async def _finish(chat_id: int, session: dict, complete: bool, wait_calendar: bo
         lines.append("לדרך: 'שיעור שמע' על הנושא של היום.")
     text = "\n".join(lines)
     await tutor._tg("sendMessage", {"chat_id": chat_id, "text": text})
+    if complete and (session.get("kind") or "learn") == "learn":
+        from app import tutor_extras                  # נסגר שיעור שלם של הקורס: דף סיכום, ברקע
+        if tutor_extras.sheets_due(session["exam"]):
+            tutor._spawn(tutor_extras.after_session(chat_id, session))
     return text
 
 
@@ -1166,6 +1287,14 @@ async def handle_callback(callback: dict) -> None:
         reply = await tutor_live.open_day(chat_id)
         if reply:
             await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
+        return
+    if verb in ("x", "z"):                            # יום השלמה למפגש שהוחמץ
+        from app import tutor_extras
+        await tutor._tg("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id,
+                                                   "reply_markup": {"inline_keyboard": []}})
+        reply = (await tutor_extras.accept_makeup(chat_id, parts[2] if len(parts) > 2 else "")
+                 if verb == "x" else "בסדר, התוכנית נשארת כמו שהיא.")
+        await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
         return
     if verb == "s":                                   # מההתראה: פתיחת המפגש
         reply = await start_session(chat_id)
@@ -1219,6 +1348,11 @@ async def tick(send_with_button) -> str:
     if tutor_rg.kv_get("plan_refreshed") != today and now.hour >= 5:
         tutor_rg.kv_set("plan_refreshed", today)
         await refresh()
+        try:
+            from app import tutor_extras
+            await tutor_extras.makeup_offer(send_with_button)
+        except Exception:
+            logger.exception("הצעת יום השלמה נכשלה")
     s = settings()
     rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
                        "AND day = ? AND notified = 0 ORDER BY slot", (today,))

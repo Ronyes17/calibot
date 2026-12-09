@@ -554,6 +554,18 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
                     "chat_id": deps.chat_id, "text": text, "reply_markup": keyboard})
         logger.info("מפגשי לימוד: %s", await tutor_sessions.tick(send_with_button))
 
+    async def _study_weekly():
+        from app import tutor_extras
+
+        async def send(text):
+            await deps.send(deps.chat_id, text)
+        logger.info("סיכום לימודים שבועי: %s", await tutor_extras.weekly_tick(send))
+
+    scheduler.add_job(
+        _study_weekly, CronTrigger(day_of_week="sat", hour=20, minute=30),
+        id="study_weekly", coalesce=True, misfire_grace_time=7200,
+        max_instances=1, replace_existing=True,
+    )
     scheduler.add_job(
         _study_sessions, CronTrigger(minute="*/10"),
         id="study_sessions", coalesce=True, misfire_grace_time=300,
