@@ -280,7 +280,7 @@ def upcoming() -> dict:
                        "ORDER BY day, slot, id LIMIT 14")
     ends = {}
     for r in tutor._rows("SELECT exam, MAX(day) AS last FROM tutor_plan_sessions "
-                         "WHERE state = 'planned' GROUP BY exam"):
+                         "WHERE state = 'planned' AND kind != 'sim' GROUP BY exam"):
         ends[r["exam"]] = r["last"]
     exams = []
     for e in tutor.exams(only_active=True):

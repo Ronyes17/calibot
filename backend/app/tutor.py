@@ -1472,7 +1472,7 @@ def status_text() -> str:
             "(SELECT COUNT(*) FROM tutor_plan_sessions p WHERE p.exam = :c "
             " AND p.state IN ('planned', 'active')) AS left, "
             "(SELECT MAX(day) FROM tutor_plan_sessions p WHERE p.exam = :c "
-            " AND p.state IN ('planned', 'active')) AS last", {"c": e["code"]})
+            " AND p.state IN ('planned', 'active') AND p.kind != 'sim') AS last", {"c": e["code"]})
         if p and (p["done"] or p["left"]):
             last = f", סיום משוער {date.fromisoformat(p['last']):%d/%m/%y}" if p["last"] else ""
             lines.append(f"    מפגשים: נלמדו {p['done']} מתוך {p['total']} יחידות, "
