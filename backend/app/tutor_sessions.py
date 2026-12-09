@@ -453,11 +453,16 @@ def rebuild() -> int:
     open_today = [j for j in range(s["split"]) if j not in taken
                   and naive < slot_window(today, j)[0] + timedelta(minutes=45)]
     queues = []                                       # לכל קורס: המפגשים שלו לפי הסדר
-    for exam in tutor_teach._targets():
+    pending = [e for e in tutor_teach._targets() if remaining_units(e["code"], skip)]
+    for k, exam in enumerate(pending):
         groups = tutor_exam.lesson_groups(exam["code"])
         bucket, used, planned = [], 0, []
-        # יחידה לא יכולה להיות ארוכה מהחלק של הקורס שלה ביום
-        net = s["nets"][min(len(queues), len(s["nets"]) - 1)]   # החלק של הקורס הזה ביום
+        # יחידה לא יכולה להיות ארוכה מהחלק של הקורס שלה ביום. הקורס ה-k מקבל את
+        # החלקים k, k+n, ... (n = כמה קורסים נשארו), ובחלוקה לפי זמנים הם שונים
+        # זה מזה: המפגש נבנה לפי הקצר שבהם, כדי שייכנס בכל אחד.
+        n_tracks = max(1, min(len(pending), s["split"]))
+        mine = [s["nets"][j] for j in range(s["split"]) if j % n_tracks == k % n_tracks]
+        net = min(mine) if mine else s["net"]
         for unit in remaining_units(exam["code"], skip, net) + [None]:
             if unit is None or (bucket and used + unit["minutes"] > net):
                 if bucket:
@@ -874,7 +879,8 @@ async def _run_step(chat_id: int, session: dict, st: dict) -> None:
             reply = "אין שאלות חדשות על היחידה הזאת. אפשר לעבור הלאה."
     elif st["kind"] == "cards":
         reply = await tutor_teach.start_cards(chat_id, tutor._one(
-            "SELECT * FROM tutor_exams WHERE code = ?", (session["exam"],)))
+            "SELECT * FROM tutor_exams WHERE code = ?", (session["exam"],)),
+            units=json.loads(session["units"]))
     if reply:
         await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
 

@@ -75,9 +75,22 @@ def _targets() -> list[dict]:
 
 
 def _current_unit(exam_code: str = "") -> Optional[dict]:
-    """היחידה שרון נמצא בה: זו של התרגול האחרון, אחרת הראשונה שעוד לא תורגלה."""
+    """
+    היחידה שרון נמצא בה: זו של המפגש של היום (אם היה), אחרת של התרגול האחרון,
+    אחרת הראשונה שעוד לא נלמדה.
+    """
     where = "AND q.exam = ?" if exam_code else ""
     args = (exam_code,) if exam_code else ()
+    session = tutor._one(
+        "SELECT * FROM tutor_plan_sessions WHERE day = ? AND state IN ('active', 'done', 'partial') "
+        f"{'AND exam = ?' if exam_code else ''} ORDER BY finished_at DESC, slot DESC LIMIT 1",
+        (tutor._today().isoformat(), *args))
+    if session:
+        ids = json.loads(session["units"])
+        unit = tutor._one(f"SELECT * FROM tutor_units WHERE id IN ({','.join('?' * len(ids))}) "
+                          "ORDER BY id LIMIT 1", tuple(ids)) if ids else None
+        if unit:
+            return unit
     last = tutor._one(
         "SELECT u.* FROM tutor_attempts a JOIN tutor_questions q ON q.id = a.question_id "
         f"JOIN tutor_units u ON u.id = q.unit_id WHERE u.kind != 'past_exam' {where} "
@@ -86,14 +99,13 @@ def _current_unit(exam_code: str = "") -> Optional[dict]:
 
 
 def _next_unit(exam_code: str = "") -> Optional[dict]:
+    """היחידה הבאה שעוד לא נלמדה במפגש, לפי סדר הקורס (כמו בתוכנית המפגשים)."""
+    from app import tutor_sessions
     codes = [exam_code] if exam_code else [e["code"] for e in _targets()]
     for code in codes:
-        unit = tutor._one(
-            "SELECT u.* FROM tutor_units u WHERE u.exam = ? AND u.kind != 'past_exam' "
-            "AND NOT EXISTS (SELECT 1 FROM tutor_questions q JOIN tutor_reviews r "
-            "ON r.question_id = q.id WHERE q.unit_id = u.id) ORDER BY u.id LIMIT 1", (code,))
-        if unit:
-            return unit
+        remaining = tutor_sessions.remaining_units(code, set())
+        if remaining:
+            return tutor._one("SELECT * FROM tutor_units WHERE id = ?", (remaining[0]["id"],))
     return None
 
 
@@ -741,29 +753,39 @@ async def _generate_cards(exam: dict, unit: dict) -> int:
     return count
 
 
-def _due_card(exam_code: str = "", exclude: int = -1, kind: str = "") -> Optional[dict]:
-    """kind='formula' = רק כרטיסיות נוסחה; ריק = הכול."""
+def _due_card(exam_code: str = "", exclude: int = -1, kind: str = "",
+              units: Optional[list] = None) -> Optional[dict]:
+    """kind='formula' = רק כרטיסיות נוסחה; ריק = הכול. units = היחידות של המפגש, קודם."""
     where = ("AND exam = ? " if exam_code else "") + ("AND kind = ? " if kind else "")
+    first = (f"(unit_id IN ({','.join('?' * len(units))})) DESC, " if units else "")
     return tutor._one(
         f"SELECT * FROM tutor_cards WHERE due <= ? AND id != ? {where}"
-        "ORDER BY due, reps, id LIMIT 1",
+        f"ORDER BY {first}due, reps, id LIMIT 1",
         (tutor._today().isoformat(), exclude, *([exam_code] if exam_code else []),
-         *([kind] if kind else [])))
+         *([kind] if kind else []), *(units or [])))
 
 
-async def _more_cards(exam_code: str = "") -> bool:
-    """יוצר כרטיסיות מעד שתי יחידות שעוד לא טופלו; קודם מיחידות שרון כבר תרגל."""
+async def _more_cards(exam_code: str = "", units: Optional[list] = None) -> bool:
+    """
+    יוצר כרטיסיות מעד שתי יחידות שעוד לא טופלו: קודם היחידות של המפגש (units),
+    אחר כך מה שכבר נלמד במפגשים, ואז לפי סדר הקורס.
+    """
     codes = [exam_code] if exam_code else [e["code"] for e in _targets()]
     made = False
+    mine = f"(u.id IN ({','.join('?' * len(units))})) DESC, " if units else ""
     for code in codes:
         exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (code,))
-        units = tutor._rows(
-            "SELECT u.*, EXISTS (SELECT 1 FROM tutor_questions q JOIN tutor_reviews r "
+        units_rows = tutor._rows(
+            "SELECT u.*, EXISTS (SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = u.id) "
+            "OR EXISTS (SELECT 1 FROM tutor_questions q JOIN tutor_reviews r "
             "ON r.question_id = q.id WHERE q.unit_id = u.id) AS practiced "
-            "FROM tutor_units u WHERE u.exam = ? AND u.kind != 'past_exam' "
+            "FROM tutor_units u LEFT JOIN tutor_rg_items i ON i.url = u.source "
+            "WHERE u.exam = ? AND u.kind != 'past_exam' "
             "AND u.id NOT IN (SELECT unit_id FROM tutor_card_units) "
-            "ORDER BY practiced DESC, u.id LIMIT 2", (code,))
-        for unit in units:
+            f"ORDER BY {mine}practiced DESC, (i.position IS NULL), i.position, u.id LIMIT 2",
+            (*(units or []), code))
+        units = None                                  # רק לקורס של המפגש
+        for unit in units_rows:
             n = await _generate_cards(exam, unit)
             if n < 0:
                 return made
@@ -781,12 +803,13 @@ async def _send_card(chat_id: int, card: dict) -> None:
             {"text": "הצג תשובה", "callback_data": f"tc:s:{card['id']}"}]]}})
 
 
-async def start_cards(chat_id: int, exam: Optional[dict] = None) -> str:
+async def start_cards(chat_id: int, exam: Optional[dict] = None,
+                      units: Optional[list] = None) -> str:
     code = exam["code"] if exam else ""
-    card = _due_card(code)
+    card = _due_card(code, units=units)
     if card is None:
-        await _more_cards(code)
-        card = _due_card(code)
+        await _more_cards(code, units)
+        card = _due_card(code, units=units)
     if card is None:
         return "אין כרטיסיות לחזרה כרגע, ולא הצלחתי להכין חדשות מהחומר."
     await _send_card(chat_id, card)

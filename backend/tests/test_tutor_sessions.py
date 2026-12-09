@@ -563,3 +563,57 @@ def test_day_split_by_stated_times_or_equally(fresh):
     assert ts.is_schedule_request("6 שעות שבועיות כלכלה, 5 חשבונאות ו-5 מימון")
     assert ts.is_schedule_request("חלוקה שווה בין הקורסים")
     assert not ts.is_schedule_request("מה ההבדל בין כלכלה לחשבונאות")
+
+
+def test_free_practice_and_next_unit_follow_the_course_and_the_lessons(fresh):
+    """תרגול חופשי: קודם יחידות שכבר נלמדו במפגש, ואז לפי סדר הקורס; לא לפי סדר הקליטה."""
+    from app import tutor_rg
+    for i in (3, 2, 1):                                   # נקלט בסדר הפוך
+        url = f"https://site.example/t{i}"
+        uid, _ = tutor.save_unit("economics", f"נושא {i}", "transcript", f"תוכן {i} " * 60, url)
+        tutor_rg.mark_processing("economics", "video", url, f"l{i}", f"נושא {i}")
+        tutor._exec(
+            "INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+            "correct, explanation, verified, created_at) VALUES ('economics', ?, 'נ', 'mcq', "
+            "'generated', ?, ?, 0, 'ה', 'calc', 'x')", (uid, f"שאלה על נושא {i}", json.dumps(["1", "2"])))
+    tutor_rg.set_order("economics", [
+        {"url": f"https://site.example/t{i}", "position": i * 10} for i in (1, 2, 3)])
+    unit = lambda q: tutor._one("SELECT title FROM tutor_units WHERE id = ?", (q["unit_id"],))["title"]
+    assert unit(tutor.pick_question("economics")) == "נושא 1"          # סדר הקורס, לא הקליטה
+    assert tutor_teach._next_unit("economics")["title"] == "נושא 1"
+    # נושא 2 נלמד במפגש: התרגול החופשי נשאר עליו ולא מקדים את נושא 1
+    uid2 = tutor._one("SELECT id FROM tutor_units WHERE title = 'נושא 2'")["id"]
+    tutor._exec("INSERT INTO tutor_plan_done (unit_id, at) VALUES (?, 'x')", (uid2,))
+    assert unit(tutor.pick_question("economics")) == "נושא 2"
+    assert tutor_teach._next_unit("economics")["title"] == "נושא 1"   # הבא שעוד לא נלמד
+
+
+def test_weighted_day_keeps_sessions_inside_their_slot_when_a_course_ends(fresh):
+    """חלוקה 2:1:1 וכלכלה נגמרה: חשבונאות עוברת גם לחלקים הקצרים, והמפגשים נבנים לפי הקצר."""
+    course(n_units=8, exam="accounting")
+    course(n_units=8, exam="finance")
+    ts.set_schedule("16:00-20:00, שעתיים כלכלה, שעה חשבונאות ושעה מימון")
+    s = ts.settings()
+    assert s["weighted"] and s["blocks"][0] > s["blocks"][1]
+    ts.rebuild()
+    rows = sessions()
+    for r in rows:                                        # מפגש בחלק 0 (הארוך) של חשבונאות: לא ארוך מהחלק הקצר
+        assert r["minutes"] <= s["nets"][1] + 1, (r["slot"], r["minutes"])
+    first = [r for r in rows if r["day"] == rows[0]["day"]]
+    assert [r["exam"] for r in first] == ["accounting", "finance", "accounting"]
+
+
+def test_old_question_plan_and_brief_defer_to_the_sessions(fresh):
+    """כשיש מפגשים, 'תוכנית הלימודים' והבריף מדברים על המפגשים ולא על יעד שאלות יומי."""
+    from app import tutor_exam
+    course(n_units=6)
+    tutor._exec("UPDATE tutor_exams SET target = 1, exam_date = '2027-03-08' WHERE code = 'economics'")
+    assert "יעד יומי" in tutor_exam.plan_text()                      # עוד אין מפגשים
+    run(ts.refresh())
+    text = tutor_exam.plan_text()
+    assert "מפגשי הלימוד" in text and "יעד יומי" not in text
+    assert run(tutor.quick(1, "מה התוכנית לימודים שלי?")).startswith("🗓 מפגשי הלימוד")
+    fresh["clock"]["now"] = datetime(2026, 12, 6, 9, 0, tzinfo=tutor.TZ)   # יום ראשון, יום לימוד
+    ts.rebuild()
+    assert tutor_exam.today_target_line().startswith("היום מפגש ב-18:00")
+    assert "מפגשים: נלמדו 0 מתוך 6 יחידות, נשארו" in tutor.status_text()

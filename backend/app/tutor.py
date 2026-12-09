@@ -34,6 +34,7 @@ import math
 import operator
 import os
 import re
+import sqlite3
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -464,13 +465,22 @@ def pick_question(exam_code: str = "", exclude: Optional[int] = None) -> Optiona
     if due:
         return due
     for code in codes:
-        # חדשה: לפי סדר היחידות, ובתוך יחידה אמריקאית ותרגיל חוברת לסירוגין
-        new = _one(
-            "SELECT * FROM (SELECT q.*, ROW_NUMBER() OVER "
-            "(PARTITION BY q.unit_id, q.kind ORDER BY q.id) AS rn "
-            "FROM tutor_questions q LEFT JOIN tutor_reviews r ON r.question_id = q.id "
-            "WHERE q.active = 1 AND q.exam = ? AND r.question_id IS NULL AND q.id != ?) "
-            "ORDER BY unit_id, rn, kind LIMIT 1", (code, skip))
+        # חדשה: קודם מיחידות שכבר נלמדו במפגש (תרגול חופשי לא מקדים את השיעור),
+        # לפי סדר הקורס, ובתוך יחידה אמריקאית ותרגיל חוברת לסירוגין
+        sql = ("SELECT * FROM (SELECT q.*, ROW_NUMBER() OVER "
+               "(PARTITION BY q.unit_id, q.kind ORDER BY q.id) AS rn, "
+               "{fresh} AS fresh, {nopos} AS nopos, {pos} AS pos "
+               "FROM tutor_questions q LEFT JOIN tutor_reviews r ON r.question_id = q.id "
+               "{joins} WHERE q.active = 1 AND q.exam = ? AND r.question_id IS NULL AND q.id != ?) "
+               "ORDER BY fresh, nopos, pos, unit_id, rn, kind LIMIT 1")
+        try:
+            new = _one(sql.format(
+                fresh="NOT EXISTS (SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = q.unit_id)",
+                nopos="(i.position IS NULL)", pos="i.position",
+                joins="LEFT JOIN tutor_units u ON u.id = q.unit_id "
+                      "LEFT JOIN tutor_rg_items i ON i.url = u.source"), (code, skip))
+        except sqlite3.OperationalError:              # בלי טבלאות הקורסים (בדיקות ישנות)
+            new = _one(sql.format(fresh="0", nopos="0", pos="0", joins=""), (code, skip))
         if new:
             return new
     return None
@@ -1447,6 +1457,18 @@ def status_text() -> str:
         if s["accuracy"] is not None:
             detail += f" · דיוק {s['accuracy']}%"
         lines.append(detail)
+        p = _one(
+            "SELECT (SELECT COUNT(*) FROM tutor_units u WHERE u.exam = :c AND u.kind != 'past_exam') AS total, "
+            "(SELECT COUNT(*) FROM tutor_plan_done d JOIN tutor_units u ON u.id = d.unit_id "
+            " WHERE u.exam = :c) AS done, "
+            "(SELECT COUNT(*) FROM tutor_plan_sessions p WHERE p.exam = :c "
+            " AND p.state IN ('planned', 'active')) AS left, "
+            "(SELECT MAX(day) FROM tutor_plan_sessions p WHERE p.exam = :c "
+            " AND p.state IN ('planned', 'active')) AS last", {"c": e["code"]})
+        if p and (p["done"] or p["left"]):
+            last = f", סיום משוער {date.fromisoformat(p['last']):%d/%m/%y}" if p["last"] else ""
+            lines.append(f"    מפגשים: נלמדו {p['done']} מתוך {p['total']} יחידות, "
+                         f"נשארו {p['left']} מפגשים{last}")
         if s["weak"]:
             lines.append("    לחזק: " + ", ".join(s["weak"]))
     return "\n".join(lines)

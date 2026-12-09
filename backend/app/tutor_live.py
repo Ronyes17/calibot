@@ -711,14 +711,15 @@ async def day_card(live: dict) -> dict:
     if state.get("qid"):                              # הדף נטען מחדש: אותה כרטיסייה
         card = tutor._one("SELECT * FROM tutor_cards WHERE id = ?", (state["qid"],))
     if card is None and shown < CARDS_PER_STEP:
-        card = tutor_teach._due_card(session["exam"])
-        if card is None and not state.get("made"):    # אין כרטיסיות שמחכות: מכינים מהיחידות שנלמדו
+        units = json.loads(session["units"])
+        card = tutor_teach._due_card(session["exam"], units=units)
+        if card is None and not state.get("made"):    # אין כרטיסיות שמחכות: מכינים מהיחידות של היום
             state["made"] = True
             try:
-                await tutor_teach._more_cards(session["exam"])
+                await tutor_teach._more_cards(session["exam"], units)
             except Exception as exc:
                 logger.warning("הכנת כרטיסיות נכשלה: %s", exc)
-            card = tutor_teach._due_card(session["exam"])
+            card = tutor_teach._due_card(session["exam"], units=units)
     state.update(qid=card["id"] if card else None, seen=seen)
     tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
                 (json.dumps(state), live["token"]))
