@@ -667,3 +667,28 @@ def test_plan_shows_lesson_number_and_part(fresh):
     text = ts.plan_text(exam=tutor._one("SELECT * FROM tutor_exams WHERE code = 'economics'"))
     assert re.search(r"· שיעור 1 \(חלק 1/\d\) · \d+ דק'", text), text
     assert "שיעור 1 (חלק 2/2) + שיעור 2" in text
+
+
+@pytest.mark.real_sizes
+def test_unit_time_estimate_follows_the_video_and_caps_practice(fresh):
+    unit = {"kind": "transcript", "chars": 9000}            # סרטון של כ-12 דק'
+    assert ts._unit_cost(unit, 4, 0) == 13                    # 9 הסבר + 4 תרגול
+    assert ts._unit_cost(unit, 20, 0) == 9 + ts.PRACTICE_CAP  # שאר השאלות בתרגול המרווח
+    assert ts._unit_cost({"kind": "transcript", "chars": 1500}, 2, 0) == 6   # סרטון קצר: לא 6 דק' הסבר מינימום
+    assert ts._unit_cost({"kind": "booklet", "chars": 500}, 0, 6) == 30      # תרגילי חוברת כמו שהם
+
+
+@pytest.mark.real_sizes
+def test_plan_adapts_to_the_real_pace(fresh):
+    course(n_units=60)
+    assert ts.pace() == (1.0, 0)
+    ts.rebuild()
+    before = len(sessions())
+    for i in range(4):                                        # כל מפגש לקח חצי מהמתוכנן
+        tutor._exec("INSERT INTO tutor_plan_sessions (exam, day, units, minutes, state, started_at, "
+                    "finished_at) VALUES ('economics', '2026-12-01', '[]', 100, 'done', ?, ?)",
+                    (f"2026-12-0{i + 1}T18:00:00", f"2026-12-0{i + 1}T18:55:00"))
+    factor, n = ts.pace()
+    assert n == 4 and factor == ts.PACE_MIN                  # 55/117 → לא פחות מהרצפה
+    ts.rebuild()
+    assert len(sessions()) < before
