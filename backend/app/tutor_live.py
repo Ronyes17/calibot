@@ -377,6 +377,15 @@ def _pace(context: str) -> str:
             "אותו ואל תוסיפי נושאים שלא מופיעים בו; ואם יש בו יותר, אל תדלגי.")
 
 
+def _level(exam: Optional[str]) -> str:
+    """התאמת ההסבר לתלמיד, לפי ההישגים שלו בתרגול של הקורס."""
+    try:
+        from app import tutor_extras
+        return tutor_extras.level_hint(exam)
+    except Exception:
+        return ""
+
+
 def _dialogue(history: list) -> str:
     """
     כל השיחה של השיעור, ולא רק סופה: ניקול צריכה לדעת מה כבר לימדה כדי להמשיך
@@ -437,7 +446,8 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
             exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
             context=tutor.fix_terms(live["context"][:MAX_CONTEXT], live["exam"] or ""),
             dialogue=_dialogue(history),
-            pace=_pace(live["context"]), visual=_board_rules()), max_tokens=6000)
+            pace=_pace(live["context"]) + _level(live["exam"]), visual=_board_rules()),
+            max_tokens=6000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply
@@ -608,7 +618,7 @@ def _opening_prompt(exam: Optional[str], topic: str, context: str) -> str:
     return LIVE_PROMPT.format(
         exam=tutor_teach._exam_name(exam), topic=topic,
         context=tutor.fix_terms(context[:MAX_CONTEXT], exam or ""),
-        dialogue=_dialogue([]), pace=_pace(context), visual=_board_rules())
+        dialogue=_dialogue([]), pace=_pace(context) + _level(exam), visual=_board_rules())
 
 
 def _prewarm(session: dict, index: int, st: dict) -> None:

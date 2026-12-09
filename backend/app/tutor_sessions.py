@@ -1288,12 +1288,14 @@ async def handle_callback(callback: dict) -> None:
         if reply:
             await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
         return
-    if verb in ("x", "z"):                            # יום השלמה למפגש שהוחמץ
+    if verb in ("x", "z", "h", "j"):                  # יום השלמה / תוספת שעות או יום לימוד
         from app import tutor_extras
         await tutor._tg("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id,
                                                    "reply_markup": {"inline_keyboard": []}})
-        reply = (await tutor_extras.accept_makeup(chat_id, parts[2] if len(parts) > 2 else "")
-                 if verb == "x" else "בסדר, התוכנית נשארת כמו שהיא.")
+        value = parts[2] if len(parts) > 2 else ""
+        reply = (await tutor_extras.accept_makeup(chat_id, value) if verb == "x"
+                 else await tutor_extras.apply_advice(verb, value) if verb in ("h", "j")
+                 else "בסדר, התוכנית נשארת כמו שהיא.")
         await tutor._tg("sendMessage", {"chat_id": chat_id, "text": reply})
         return
     if verb == "s":                                   # מההתראה: פתיחת המפגש
@@ -1351,6 +1353,7 @@ async def tick(send_with_button) -> str:
         try:
             from app import tutor_extras
             await tutor_extras.makeup_offer(send_with_button)
+            await tutor_extras.pace_offer(send_with_button)
         except Exception:
             logger.exception("הצעת יום השלמה נכשלה")
     s = settings()
