@@ -34,3 +34,14 @@ def _legacy_session_sizes(request, monkeypatch):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_sizes: run with the current session-size estimate")
+    config.addinivalue_line("markers", "full_plan: plan includes weak-spot and simulation sessions")
+
+
+@pytest.fixture(autouse=True)
+def _plain_plan(request, monkeypatch):
+    """בדיקות ותיקות: בלי מפגשי חולשות וסימולציות בתוכנית (@pytest.mark.full_plan מפעיל)."""
+    if request.node.get_closest_marker("full_plan"):
+        return
+    from app import tutor_sessions
+    monkeypatch.setattr(tutor_sessions, "WEAK_EVERY", 0)
+    monkeypatch.setattr(tutor_sessions, "SIMS_PER_COURSE", 0)

@@ -691,3 +691,20 @@ def test_a_single_visual_is_built_up_in_stages_across_the_turn(fresh, monkeypatc
     assert tutor_live.stages(("table", {"title": "ט", "columns": [], "rows": [["1"]] * 2})) == \
         [("table", {"title": "ט", "columns": [], "rows": [["1"]] * 2})]
     assert tutor.fix_terms("תנועה על הקומה וקומת התמורה", "economics") == "תנועה על העקומה ועקומת התמורה"
+
+
+def test_next_explanation_is_prepared_ahead_and_not_requested_twice(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    prompts = script(monkeypatch, ["הסבר ראשון. מה דעתך?"] + ["הסבר נוסף. [סוף]"] * 6)
+    tutor_live._openings.clear()
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+
+    def op(name, **extra):
+        return c.post("/lesson/day", json={"t": t, "op": name, **extra}).json()
+    op("next")                                                       # חימום; ההסבר הבא מוכן ברקע
+    assert op("next")["kind"] == "teach"
+    first = c.post("/lesson/turn", json={"t": t, "text": ""}).json()
+    assert first["text"].startswith("הסבר ראשון")
+    opening = [p for p in prompts if "השיעור מתחיל עכשיו" in p and "יחידה 1" in p]
+    assert len(opening) == 1                                         # לא התבקש פעמיים

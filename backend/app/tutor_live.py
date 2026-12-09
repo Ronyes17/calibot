@@ -425,11 +425,19 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
         return {"error": "limit"}
     if said:
         history.append({"r": "s", "x": said})
-    reply = await tutor._llm(LIVE_PROMPT.format(
-        exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
-        context=tutor.fix_terms(live["context"][:MAX_CONTEXT], live["exam"] or ""),
-        dialogue=_dialogue(history),
-        pace=_pace(live["context"]), visual=_board_rules()), max_tokens=6000)
+    reply = None
+    if not history and live["blocks"] is not None:    # פתיחת שלב שהוכנה מראש
+        import asyncio
+        warming = _warm_by_key.get(live.get("step_key") or "")
+        if warming is not None:                       # עוד בהכנה: מחכים לה במקום לבקש שוב
+            await asyncio.wait([warming], timeout=25)
+        reply = _openings.pop(live.get("step_key") or "", None)
+    if not reply:
+        reply = await tutor._llm(LIVE_PROMPT.format(
+            exam=tutor_teach._exam_name(live["exam"]), topic=live["topic"],
+            context=tutor.fix_terms(live["context"][:MAX_CONTEXT], live["exam"] or ""),
+            dialogue=_dialogue(history),
+            pace=_pace(live["context"]), visual=_board_rules()), max_tokens=6000)
     if not reply:
         return {"error": "busy"}
     done = "[סוף]" in reply
@@ -581,7 +589,67 @@ def _sync_step(live: dict) -> tuple[dict, Optional[dict], Optional[dict]]:
             "board = NULL, quiz = NULL, topic = ?, context = ?, exam = ? WHERE token = ?",
             (key, topic[:200], context[:MAX_CONTEXT], session["exam"], live["token"]))
         live = tutor._one("SELECT * FROM tutor_live WHERE token = ?", (live["token"],))
+        # בזמן השלב הנוכחי מכינים ברקע את פתיחת ההסבר הבא, כדי שיתחיל בלי המתנה
+        nxt = next((k for k in range(session["step"] + 1, len(plan))
+                    if plan[k]["kind"] == "teach"), None)
+        if nxt is not None:
+            _prewarm(session, nxt, plan[nxt])
     return live, session, st
+
+
+_openings: OrderedDict = OrderedDict()               # "מפגש:שלב" -> פתיחת ההסבר, מוכנה מראש
+_warming: set = set()
+_warm_tasks: set = set()
+_warm_by_key: dict = {}
+
+
+def _opening_prompt(exam: Optional[str], topic: str, context: str) -> str:
+    from app import tutor_teach
+    return LIVE_PROMPT.format(
+        exam=tutor_teach._exam_name(exam), topic=topic,
+        context=tutor.fix_terms(context[:MAX_CONTEXT], exam or ""),
+        dialogue=_dialogue([]), pace=_pace(context), visual=_board_rules())
+
+
+def _prewarm(session: dict, index: int, st: dict) -> None:
+    """מכין ברקע את התור הראשון של שלב הסבר שעוד לא התחיל, ואת ההקראה של תחילתו."""
+    import asyncio
+    key = f"{session['id']}:{index}"
+    if key in _openings or key in _warming:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    unit = tutor._one("SELECT * FROM tutor_units WHERE id = ?", (st.get("unit"),))
+    if not unit:
+        return
+    _warming.add(key)
+
+    async def run():
+        try:
+            context = f"[{unit['title']}]\n{unit['content'][:MAX_CONTEXT]}"
+            reply = await tutor._llm(_opening_prompt(session["exam"], unit["title"][:200], context),
+                                     max_tokens=6000)
+            if reply:
+                _openings[key] = reply
+                while len(_openings) > 6:
+                    _openings.popitem(last=False)
+                marked, _ = split_visuals(reply.replace("[סוף]", ""))
+                _, parts, _ = lay_out(tutor.fix_terms(re.sub(r"[*_#`]", "", marked),
+                                                      session["exam"] or ""))
+                if parts:
+                    await speak(parts[0])
+        except Exception as exc:
+            logger.warning("הכנה מראש של הסבר נכשלה: %s", exc)
+        finally:
+            _warming.discard(key)
+
+    task = loop.create_task(run())
+    _warm_tasks.add(task)
+    _warm_by_key[key] = task
+    task.add_done_callback(_warm_tasks.discard)
+    task.add_done_callback(lambda _t: _warm_by_key.pop(key, None))
 
 
 def day_state(live: dict, summary: str = "") -> dict:
@@ -684,6 +752,8 @@ def day_reset(live: dict) -> dict:
 def _quiz_question(session: dict, st: dict, seen: list) -> Optional[dict]:
     from app import tutor_sessions as ts
     marks = ",".join("?" * len(seen)) or "-1"
+    if st["kind"] == "weak":
+        return ts.weak_question(session["exam"], tuple(seen))
     if st["kind"] == "review":                        # חזרות שהגיע זמנן, בקורס של המפגש
         return tutor._one(
             "SELECT q.* FROM tutor_questions q JOIN tutor_reviews r ON r.question_id = q.id "
@@ -756,7 +826,7 @@ def _plain(text: str) -> str:
 def day_quiz(live: dict) -> dict:
     """השאלה הבאה של שלב החימום או התרגול. {"none": True} = נגמרו."""
     live, session, st = _sync_step(live)
-    if not st or st["kind"] not in ("review", "practice"):
+    if not st or st["kind"] not in ("review", "practice", "weak"):
         return {"error": "step"}
     quiz = json.loads(live.get("quiz") or "{}")
     seen, asked = quiz.get("seen", []), quiz.get("asked", 0)
@@ -1425,6 +1495,12 @@ function bubble(cls, text, parts, cues) {
     const b = document.createElement("button");
     b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts, cues, d);
     d.appendChild(b);
+    if (mode === "teach") {                          // לא הבנתי: אותו חומר בדרך אחרת
+      const o = document.createElement("button");
+      o.className = "again other"; o.textContent = "🤔 לא הבנתי, תסבירי אחרת";
+      o.onclick = () => { if (teachDone || mode !== "teach") return; sendTurn("לא הבנתי את ההסבר האחרון. תסבירי אותו שוב בדרך אחרת ופשוטה יותר, עם דוגמה מספרית, ואל תתקדמי לחומר חדש עד שאאשר שהבנתי."); };
+      d.appendChild(o);
+    }
   }
   talk.appendChild(d);
   // הסבר ארוך נפתח מתחילתו, לא מהשורה האחרונה שלו
@@ -1547,12 +1623,13 @@ function loadStep(j) {
   $("title").textContent = j.label;
   bubble("note", "שלב " + (j.step + 1) + " מתוך " + j.steps.length + " · " + j.label);
   if (j.kind === "teach") { mode = "teach"; setState("idle"); sendTurn(""); return; }
-  if (j.kind === "review" || j.kind === "practice") { mode = "quiz"; nextQuestion(); return; }
+  if (j.kind === "review" || j.kind === "practice" || j.kind === "weak") { mode = "quiz"; nextQuestion(); return; }
   if (j.kind === "cards") { nextCard(); return; }
   mode = "wait";
   setState("idle", j.kind === "break" ? "הפסקה" : "מוכנה");
   const c = card(j.kind === "break" ? "☕ " + j.label : j.label);
   if (j.kind === "break") countdown(c, j.minutes);
+  if (j.kind === "sim") add(c, "div", "stem", "הסימולציה רצה בטלגרם, עם שעון ובלי משוב עד ההגשה: כתוב שם לניקול 'סימולציה'. כשתסיים, חזור לכאן ולחץ הלאה.");
   if (j.kind === "summary") add(c, "div", "stem", "זה סוף המפגש. בלחיצה הוא ייסגר, היחידות יסומנו כנלמדו ותקבל סיכום.");
   action(c, j.kind === "break" ? "חזרתי, ממשיכים ◀" : j.kind === "summary" ? "🏁 סיום המפגש" : "הלאה ◀", goNext, true);
 }
