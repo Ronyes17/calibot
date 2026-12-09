@@ -36,7 +36,7 @@ MIN_WEIGHTED = 40               # כשהזמנים נאמרו במפורש: לפ
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
 WRAPUP_MIN = 7                  # כרטיסיות (4) וסיכום (3)
 LESSON_BREAK = 0.75             # מפגש מלא לפחות כך לא פותח שיעור חדש של הקורס
-SLACK = 8                       # יחידה שחורגת מהמפגש בעד כך דקות עדיין נכנסת: הכרטיסיות והסיכום גמישים
+SLACK = 0                       # בלי חריגה: מפגש לא ארוך מהחלק שלו ביום
 MCQ_MIN, OPEN_MIN = 1.0, 5.0    # דקות לשאלה
 PRACTICE_CAP = 8                # תרגול אמריקאי ליחידת הסבר במפגש; שאר השאלות חוזרות בתרגול המרווח
 WARMUP_SPLIT = 5                # חימום קצר כשיש כמה קורסים ביום (שלושה חימומים ביום)
@@ -251,7 +251,13 @@ def set_schedule(text: str) -> str:
     day_text = re.sub(r"שני\s+(ה)?קורסים", " ", text)   # "שני קורסים" אינו יום שני
     days = [DAY_NAMES[n] for n in DAY_NAMES
             if re.search(rf"(^|[\s,ובל]){n}($|[\s,])", day_text)]
-    days = list(dict.fromkeys(days))
+    # טווח ימים: "ראשון עד חמישי" = כל הימים שביניהם
+    week = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"]
+    span = re.search(rf"({'|'.join(week)})\s*(?:עד|-|–)\s*(?:יום\s+)?({'|'.join(week)})", day_text)
+    if span and week.index(span.group(1)) < week.index(span.group(2)):
+        days += [DAY_NAMES[n] for n in week[week.index(span.group(1)):week.index(span.group(2)) + 1]]
+    order = [DAY_NAMES[n] for n in week]
+    days = sorted(dict.fromkeys(days), key=order.index)
     m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(?:-|–|עד)\s*(\d{1,2})(?::(\d{2}))?", text)
     start_only = None if m else (
         re.search(r"(?:מהשעה|בשעה|משעה|לשעה)\s*(\d{1,2})(?::(\d{2}))?", text)
@@ -453,8 +459,20 @@ def remaining_units(code: str, skip: set, net: Optional[int] = None) -> list[dic
 
 
 def _fit(units: list[dict], net: int) -> list[dict]:
-    """אותן יחידות, עם האורך המותאם למפגש של net דקות (בלי לשלוף שוב)."""
-    return [dict(u, minutes=min(u["cost"], net), big=u["cost"] > net) for u in units]
+    """
+    אותן יחידות, עם האורך המותאם למפגש של net דקות (בלי לשלוף שוב). יחידה גדולה
+    ממפגש (חוברת עם עשרות תרגילים) מופיעה כמה פעמים, פעם לכל מפגש שהיא תתפוס,
+    כדי שתאריך הסיום יכלול את כל הזמן שלה.
+    """
+    out = []
+    for u in units:
+        left = u["cost"]
+        while left > net:
+            out.append(dict(u, minutes=net, big=True))
+            left -= net
+        if left >= 3 or left == u["cost"]:
+            out.append(dict(u, minutes=left, big=u["cost"] > net))
+    return out
 
 
 def _slots(first: date, include_today: bool):
@@ -879,10 +897,13 @@ def steps(session: dict) -> list[dict]:
         out.append({"kind": "review", "label": "חימום: חזרה על מה שכבר למדת",
                     "minutes": _warmup(s["split"])})  # במפגש הראשון אין על מה לחזור: ישר ללמוד
     half, used, paused = session["minutes"] / 2, 0, not s["inner"]
+    others = sum(by_id[u]["minutes"] for u in ids if u in by_id and not by_id[u]["big"])
     for uid in ids:
         unit = by_id.get(uid)
         if unit is None:
             continue                                  # הושלמה בינתיים מחוץ למפגש
+        if unit["big"]:                               # יחידה גדולה: מה שנשאר לה במפגש הזה
+            unit = {**unit, "minutes": max(3, min(unit["minutes"], session["minutes"] - others))}
         if not paused and used >= half:
             out.append({"kind": "break", "label": f"הפסקה של {s['break']} דקות",
                         "minutes": s["break"]})
