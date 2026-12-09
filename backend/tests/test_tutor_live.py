@@ -708,3 +708,21 @@ def test_next_explanation_is_prepared_ahead_and_not_requested_twice(fresh, monke
     assert first["text"].startswith("הסבר ראשון")
     opening = [p for p in prompts if "השיעור מתחיל עכשיו" in p and "יחידה 1" in p]
     assert len(opening) == 1                                         # לא התבקש פעמיים
+
+
+def test_stop_before_starting_does_not_end_the_day_and_agenda_is_shown(fresh, monkeypatch):
+    ts = day_setup(monkeypatch)
+    run(tutor_live.open_day(1))
+    t, c = day_token(fresh), fresh["client"]
+
+    def op(name, **extra):
+        return c.post("/lesson/day", json={"t": t, "op": name, **extra}).json()
+    j = op("state")
+    assert j["between"] and len(j["agenda"]) == 2                    # מפגש לכל קורס, עם השלבים
+    assert j["agenda"][0]["title"] == j["next"] and j["agenda"][0]["steps"][0]["label"]
+    j = op("stop")                                                   # 'מספיק להיום' לפני שהתחלנו
+    assert j.get("between") and not j.get("finished") and j["blocks"] == 2
+    assert ts.active_session() is None
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_done")["n"] == 0
+    tutor._exec("UPDATE tutor_live SET blocks = 0")                  # קישור שכבר "נסגר" כך: מתאושש
+    assert op("state").get("between")
