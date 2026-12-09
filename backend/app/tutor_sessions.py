@@ -34,7 +34,8 @@ MAX_SPLIT = 3                   # כמה קורסים לכל היותר ביום
 MIN_BLOCK = 60                  # חלק של קורס ביום לימוד: לפחות שעה
 MIN_WEIGHTED = 40               # כשהזמנים נאמרו במפורש: לפחות 40 דקות לקורס
 WARMUP_MIN = 10                 # חזרות בתחילת מפגש
-WRAPUP_MIN = 10                 # כרטיסיות וסיכום
+WRAPUP_MIN = 7                  # כרטיסיות (4) וסיכום (3)
+SLACK = 8                       # יחידה שחורגת מהמפגש בעד כך דקות עדיין נכנסת: הכרטיסיות והסיכום גמישים
 MCQ_MIN, OPEN_MIN = 1.5, 5.0    # דקות לשאלה
 # זמן הסבר של יחידה, לפי מדידה של שיעורים חיים אמיתיים: גם יחידה קצרה לוקחת
 # כמה תורות (פתיחה, שאלות, המתנה לתשובה), ומעבר לזה הזמן גדל עם אורך התמלול.
@@ -471,7 +472,7 @@ def rebuild() -> int:
         mine = [s["nets"][j] for j in range(s["split"]) if j % n_tracks == k % n_tracks]
         net = min(mine) if mine else s["net"]
         for unit in _fit(units, net) + [None]:
-            if unit is None or (bucket and used + unit["minutes"] > net):
+            if unit is None or (bucket and used + unit["minutes"] > net + SLACK):
                 if bucket:
                     planned.append({"exam": exam["code"], "units": [u["id"] for u in bucket],
                                     "minutes": used,
@@ -788,8 +789,8 @@ def steps(session: dict) -> list[dict]:
                                   f"תרגול: {questions} שאלות על ") + unit["title"],
                         "minutes": max(2, min(practice, unit["minutes"]))})
         used += unit["minutes"]
-    out.append({"kind": "cards", "label": "כרטיסיות: מושגים ונוסחאות", "minutes": 5})
-    out.append({"kind": "summary", "label": "סיכום המפגש", "minutes": 5})
+    out.append({"kind": "cards", "label": "כרטיסיות: מושגים ונוסחאות", "minutes": 4})
+    out.append({"kind": "summary", "label": "סיכום המפגש", "minutes": 3})
     return out
 
 
