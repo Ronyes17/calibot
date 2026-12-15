@@ -196,6 +196,8 @@ def init_tables() -> None:
     tutor_tools.init_tables()
     from app import tutor_extras
     tutor_extras.init_tables()
+    from app import home_speaker
+    home_speaker.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -1776,6 +1778,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     ordered = await tutor_order.quick(chat_id, t)
     if ordered is not None:
         return ordered
+    from app import home_speaker                      # הכרזות ברמקול הביתי
+    spoken = await home_speaker.quick(chat_id, t)
+    if spoken is not None:
+        return spoken
     from app import tutor_extras                      # סיכום שבועי, דפי סיכום, מצב האזנה
     extra = await tutor_extras.quick(chat_id, t)
     if extra is not None:
