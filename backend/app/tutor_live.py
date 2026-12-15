@@ -40,6 +40,7 @@ MAX_SPEAK = 1000                # אורך קטע להקראה
 # שאר התשובה מוקלט כיחידה אחת, פסקה שלמה ולא משפט-משפט.
 FIRST_PART = 280                # הקטע הראשון בתשובה
 MIN_FIRST = 140                 # ולא קצר מזה: הוא מכסה את הזמן שלוקח להקליט את ההמשך
+SECOND_PART = 450               # הקטע השני: ההקלטה שלו צריכה להסתיים בזמן שהראשון מתנגן
 PART = 900                      # שאר הקטעים
 PART_PAUSE = 0.35               # שניות של שקט בסוף כל קטע הקראה
 FADE_IN, FADE_OUT = 0.015, 0.08   # כניסה ויציאה רכות: הקלטה שנחתכת בבת אחת נשמעת כנקישה
@@ -75,8 +76,17 @@ LIVE_PROMPT = (
     "- רק בסוף התור, שאלה קצרה אחת שבודקת שהרעיון הובן. לעולם אל תשאלי על דבר "
     "שעוד לא הסברת, ואל תפתחי בשאלה.\n"
     "- בתור הראשון: משפט אחד על מה נלמד בשיעור, ומיד מתחילים ללמד.\n"
-    "- אחרי תשובה של רון: משפט או שניים של משוב (מה נכון, ואם טעה — מה הבלבול "
-    "וההסבר הנכון), ואז המשיכי ללמד את הרעיון הבא במלואו.\n"
+    "- כשרון עונה על שאלה ששאלת, בדקי את התשובה שלו מול חומר הקורס לפני כל דבר "
+    "אחר, והתחילי את התור בשורה נפרדת עם תגית אחת בלבד: [נכון], [חלקי] או [שגוי].\n"
+    "  [נכון]: רק כשהתשובה נכונה לפי החומר. חיזוק קצר שאומר מה בדיוק הוא הבין נכון, "
+    "ואז הרעיון הבא במלואו.\n"
+    "  [חלקי]: אמרי מה נכון בתשובה ומה חסר או לא מדויק, השלימי, ואז המשיכי.\n"
+    "  [שגוי]: אמרי בבירור ובעדינות שהתשובה לא נכונה. הסבירי איפה הטעות ומה התשובה "
+    "הנכונה, בדרך אחרת מההסבר הראשון, ושאלי שאלה דומה כדי לוודא שהפעם הובן. אל "
+    "תתקדמי לרעיון חדש בתור הזה.\n"
+    "  לעולם אל תאשרי תשובה שגויה ואל תגידי 'נכון' או 'בדיוק' מתוך נימוס. תשובה "
+    "ריקה, 'לא יודע' או תשובה שלא עונה על השאלה היא [שגוי]. כשרון לא ענה על שאלה "
+    "אלא שאל משהו או ביקש להמשיך, אין תגית.\n"
     "- אם רון שואל שאלה או אומר שלא הבין — עני על זה קודם, בדרך אחרת ועם דוגמה "
     "אחרת, ורק אז המשיכי. התשובה שלו היא תמלול של דיבור, אז ייתכנו בה שגיאות "
     "זיהוי: הביני את הכוונה.\n"
@@ -189,7 +199,9 @@ def sentences(text: str) -> list[str]:
     parts, current = [], ""
 
     def limit() -> int:
-        return PART if parts or len(current) < MIN_FIRST else FIRST_PART
+        if not parts:
+            return PART if len(current) < MIN_FIRST else FIRST_PART
+        return SECOND_PART if len(parts) == 1 else PART   # קטע שני בינוני: מוכן לפני שהראשון נגמר
 
     for block in re.split(r"\n\s*\n", (text or "").strip()):
         block = re.sub(r"\s+", " ", block).strip()
@@ -454,6 +466,12 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     taught = sum(1 for h in history if h["r"] == "t")
     if done and taught < EARLY_TURNS and len(live["context"]) > LONG_CONTEXT:
         done = False                                  # סיום מוקדם מדי: יש עוד חומר ללמד
+    verdict = None                                    # הבדיקה של התשובה של רון: לדף, לא להקראה
+    tag = re.match(r"\s*\[(נכון|חלקי|שגוי)\]\s*", reply)
+    if tag:
+        verdict = {"נכון": "right", "חלקי": "partial", "שגוי": "wrong"}[tag.group(1)] if said else None
+        reply = reply[tag.end():]
+    reply = re.sub(r"\[(נכון|חלקי|שגוי)\]", "", reply)
     marked, visuals = split_visuals(reply.replace("[סוף]", ""))
     text, parts, cues = lay_out(tutor.fix_terms(re.sub(r"[*_#`]", "", marked), live["exam"] or ""))
     if not text:
@@ -474,7 +492,7 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
                 "board = COALESCE(?, board) WHERE token = ?",
                 (json.dumps(history[-60:], ensure_ascii=False), int(done),
                  json.dumps(last, ensure_ascii=False) if last else None, token))
-    return {"text": text, "parts": parts, "visual": last, "done": done,
+    return {"text": text, "parts": parts, "visual": last, "done": done, "verdict": verdict,
             "visuals": [{"id": b["id"], "caption": b.get("caption", ""),
                          "part": b["part"], "at": b["at"]} for b in board]}
 
@@ -885,7 +903,7 @@ def day_quiz(live: dict) -> dict:
     def plain(text):
         return tutor.fix_terms(_plain(text), q["exam"])
     return {"q": {"id": q["id"], "stem": plain(q["stem"]),
-                  "topic": q.get("topic") or unit.get("title") or "",
+                  "topic": plain(q.get("topic") or unit.get("title") or ""),
                   "options": [plain(o) if isinstance(o, str) else o
                               for o in json.loads(q["options"])] if q["kind"] == "mcq" else None},
             "n": asked + 1, "of": limit}
@@ -1092,6 +1110,8 @@ body{padding-right:var(--rail)}
 #rail button.dayonly{display:none}body.day #rail button.dayonly{display:flex}
 #rail button i{font-style:normal;font-size:1.35rem}
 #rail button.on{background:#2a3157;color:var(--ink)}
+body.noguide #guide{opacity:0!important}
+.m.verdict{font-weight:600}.m.verdict.right{color:#6fdc8c}.m.verdict.wrong{color:#ff8f8f}.m.verdict.partial{color:#f3c969}
 #steps li.sub{list-style:none;margin-inline-start:14px;color:var(--dim);font-size:.9em}
 @media (max-width:600px){#rail button span{display:none}}
 #drawer{position:fixed;top:0;bottom:0;right:var(--rail);width:min(340px,calc(100vw - var(--rail) - 16px));background:var(--card);border-left:1px solid #2a3157;z-index:19;transform:translateX(calc(100% + var(--rail)));transition:transform .25s ease;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
@@ -1348,6 +1368,7 @@ if (DAY) { document.body.classList.add("day"); document.querySelector("#start h1
 
 function setState(s, label) {
   state = s;
+  document.body.classList.toggle("noguide", mode === "quiz" || mode === "open");   // הדמות לא מסתירה תשובות
   pill.className = s === "listening" ? "listen" : s === "speaking" ? "speak" : s === "thinking" ? "think" : "";
   pill.textContent = label || {idle: "מוכנה", speaking: "ניקול מדברת", listening: "מקשיבה לך…",
                               thinking: "חושבת…", done: "השיעור הסתיים"}[s];
@@ -2029,6 +2050,10 @@ async function sendTurn(text, again) {
     if (!j.done) await speak(j.parts || [j.text], null, el);   // שיעור שהסתיים לא מוקרא שוב מהסוף
     else spoke = playToken;
   } else {
+    if (j.verdict) {                                 // הבדיקה של התשובה שלך, לפני ההסבר
+      bubble("note verdict " + j.verdict, {right: "✅ תשובה נכונה", partial: "🟡 נכון חלקית", wrong: "❌ לא נכון, בוא נעבור על זה"}[j.verdict]);
+      if (j.verdict === "right") guideCheer();
+    }
     const cues = j.visuals && j.visuals.length ? j.visuals : null;
     const el = bubble("t", j.text, j.parts, cues);
     if (!cues) showVisual(j.visual);

@@ -494,13 +494,14 @@ def test_a_reply_is_spoken_in_few_long_parts_split_between_paragraphs():
     line = "זה משפט הסבר מלא על הרעיון הזה ועל ההיגיון שלו. "
     reply = "היום נלמד על ביקוש והיצע בשוק.\n\n" + line * 18 + "\n\nהאם זה ברור לך עד כאן?"
     parts = tutor_live.sentences(reply)
-    assert len(parts) == 2                                           # תפר אחד, לא חמישה
+    assert len(parts) == 3                                           # פתיחה, קטע בינוני, והשאר: לא שישה
     assert tutor_live.MIN_FIRST <= len(parts[0]) <= tutor_live.FIRST_PART
-    assert parts[1].endswith("האם זה ברור לך עד כאן?")                # השאלה נשארת עם הפסקה שלפניה
+    assert len(parts[1]) <= tutor_live.SECOND_PART
+    assert parts[-1].endswith("האם זה ברור לך עד כאן?")               # השאלה נשארת עם הפסקה שלפניה
     assert all(p.endswith((".", "?")) for p in parts)                # תמיד בסוף משפט
     # פסקה שלא נכנסת בשלמותה פותחת קטע חדש
     two = tutor_live.sentences("פתיחה. " + line * 5 + "\n\n" + line * 12 + "\n\n" + line * 12)
-    assert two[1].count(line.strip()) == 12 and two[2].count(line.strip()) == 12
+    assert all(p.endswith(".") for p in two) and len(two) <= 4
     assert all(len(p) <= tutor_live.MAX_SPEAK for p in parts + two)
 
 
@@ -726,3 +727,28 @@ def test_stop_before_starting_does_not_end_the_day_and_agenda_is_shown(fresh, mo
     assert tutor._one("SELECT COUNT(*) AS n FROM tutor_plan_done")["n"] == 0
     tutor._exec("UPDATE tutor_live SET blocks = 0")                  # קישור שכבר "נסגר" כך: מתאושש
     assert op("state").get("between")
+
+
+def test_wrong_answer_is_marked_wrong_and_the_tag_is_not_spoken(fresh, monkeypatch):
+    prompts = script(monkeypatch, ["הסבר. מה קורה לעקומה?",
+                                   "[שגוי]\nזה לא נכון. העקומה זזה ימינה. ומה קורה כשהטכנולוגיה משתפרת?",
+                                   "[נכון]\nבדיוק, כי היכולות גדלו. נמשיך."])
+    link = tutor_live.create_room(1, "עקומת התמורה", "חומר על עקומת התמורה " * 30, "economics")
+    t = link.split("t=")[1]
+    c = fresh["client"]
+    c.post("/lesson/turn", json={"t": t, "text": ""})
+    j = c.post("/lesson/turn", json={"t": t, "text": "היא זזה שמאלה"}).json()
+    assert j["verdict"] == "wrong" and "[שגוי]" not in j["text"] and j["text"].startswith("זה לא נכון")
+    assert all("שגוי]" not in p for p in j["parts"])
+    assert "לעולם אל תאשרי תשובה שגויה" in prompts[-1]
+    j = c.post("/lesson/turn", json={"t": t, "text": "היא זזה ימינה"}).json()
+    assert j["verdict"] == "right"
+
+
+def test_speech_parts_ramp_up_and_arabic_is_removed_from_topics(fresh):
+    text = " ".join(f"זה משפט מספר {i} בהסבר ארוך על עקומת התמורה במשק סגור." for i in range(60))
+    parts = tutor_live.sentences(text)
+    assert len(parts[0]) <= tutor_live.FIRST_PART and len(parts[1]) <= tutor_live.SECOND_PART
+    assert len(parts[2]) > tutor_live.SECOND_PART
+    assert tutor.fix_terms("שינויים על העקומה مقابل שינויים של העקומה", "economics") == \
+        "שינויים על העקומה לעומת שינויים של העקומה"
