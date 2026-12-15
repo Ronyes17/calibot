@@ -1378,6 +1378,13 @@ async def tick(send_with_button) -> str:
     await send_with_button(text, {"inline_keyboard": [
         [{"text": "🎥 לאזור הלמידה", "callback_data": f"tp:d:{session['id']}"}],
         [{"text": "▶️ מתחילים כאן בטלגרם", "callback_data": f"tp:s:{session['id']}"}]]})
+    try:                                              # גם בקול, ברמקול הביתי
+        from app import home_speaker, tutor_exam
+        first = tutor_exam.short_title(session["title"].replace(" — ", ", ").replace(" · ", ", "), 80)
+        await home_speaker.announce(
+            f"רון, יום הלימודים מתחיל בשעה {start:%H:%M}. מתחילים עם {first}.")
+    except Exception:
+        logger.exception("הכרזה ברמקול נכשלה")
     return "נשלחה התראה"
 
 

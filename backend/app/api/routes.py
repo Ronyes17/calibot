@@ -63,6 +63,35 @@ async def study_rg_order(payload: dict, x_study_token: str = Header(default=""))
     return {"changed": tutor_rg.set_order(exam, [i for i in items if isinstance(i, dict)])}
 
 
+@router.get("/home/next")
+async def home_next(x_study_token: str = Header(default="")):
+    """המחשב הביתי שואל אם יש הכרזה לנגן ברמקול."""
+    from app import home_speaker
+    if not _study_token_ok(x_study_token, ""):
+        raise HTTPException(status_code=403, detail="bad token")
+    return {"item": home_speaker.next_item()}
+
+
+@router.post("/home/done")
+async def home_done(payload: dict, x_study_token: str = Header(default="")):
+    from app import home_speaker
+    if not _study_token_ok(x_study_token, ""):
+        raise HTTPException(status_code=403, detail="bad token")
+    home_speaker.mark_played(payload.get("id"))
+    return {"ok": True}
+
+
+@router.get("/home/audio/{name}")
+async def home_audio(name: str):
+    """הרמקול מוריד מכאן את ההכרזה. הכתובת חד-פעמית ואי אפשר לנחש אותה."""
+    from fastapi.responses import Response
+    from app import home_speaker
+    mp3 = home_speaker.audio(name.removesuffix(".mp3"))
+    if not mp3:
+        raise HTTPException(status_code=404, detail="gone")
+    return Response(mp3, media_type="audio/mpeg")
+
+
 @router.get("/study/rg/command")
 async def study_rg_command(token: str = "", finished: int = 0,
                            x_study_token: str = Header(default="")):
