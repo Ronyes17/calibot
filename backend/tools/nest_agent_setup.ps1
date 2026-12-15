@@ -29,4 +29,4 @@ Write-Host "Installed and started: NikolSpeaker." -ForegroundColor Green
 Write-Host "Speakers found on your network:"
 & $py "$agent" --list
 Write-Host "If there is more than one, add NEST_NAME=<name> to rg_local.env and run this again."
-Write-Host "Then write to Nikol in Telegram: bdikat ramkol (in Hebrew: 'בדיקת רמקול')."
+Write-Host "Then send Nikol the speaker-test command in Telegram (see the chat with Claude)."
