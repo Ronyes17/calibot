@@ -499,6 +499,39 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
 
 # ================================================================ קול
 
+LATIN = {"A": "איי", "B": "בי", "C": "סי", "D": "די", "E": "אי", "F": "אף", "G": "ג'י", "H": "אייץ'",
+         "I": "איי", "K": "קיי", "L": "אל", "M": "אם", "N": "אן", "P": "פי", "Q": "קיו", "R": "אר",
+         "S": "אס", "T": "טי", "U": "יו", "V": "וי", "W": "דאבל יו", "X": "איקס", "Y": "וואי", "Z": "זד"}
+SPOKEN = [
+    (r"ש\"ח|₪", " שקלים"), (r"וכו'", "וכולי"), (r"וכד'", "וכדומה"), (r"לדוג'", "לדוגמה"),
+    (r"מע\"מ", "מעם"), (r"התמ\"ג", "התוצר המקומי הגולמי"), (r"תמ\"ג", "תוצר מקומי גולמי"),
+    (r"התל\"ג", "התוצר הלאומי הגולמי"), (r"תל\"ג", "תוצר לאומי גולמי"),
+    (r"עו\"ש", "עובר ושב"), (r"רו\"ח", "רואה חשבון"), (r"דו\"ח", "דוח"), (r"דו\"חות", "דוחות"),
+    (r"ע\"י", "על ידי"), (r"ע\"פ", "על פי"), (r"ז\"א", "זאת אומרת"), (r"בד\"כ", "בדרך כלל"),
+    (r"אח\"כ", "אחר כך"), (r"כ\"כ", "כל כך"), (r"מס'", "מספר"), (r"עמ'", "עמוד"),
+    (r"(\d)\s*%", r"\1 אחוז"), (r"%", " אחוז"),
+    (r"(\d),(\d{3})\b", r"\1\2"),                    # 1,000 נקרא כמספר אחד
+    (r"\s*=\s*", " שווה "), (r"\s*\+\s*", " ועוד "), (r"\s*×\s*|\s\*\s", " כפול "),
+    (r"\s*÷\s*|\s/\s", " חלקי "), (r"(?<=\d)\s*-\s*(?=\d)", " פחות "),
+    (r"\s*[<>≤≥]\s*", " לעומת "), (r"[\"״“”]", ""), (r"[()\[\]{}]", ", "), (r"\s*[–—]\s*", ", "),
+]
+
+
+def speakable(text: str) -> str:
+    """
+    הטקסט כפי שהוא נשלח למנוע הקול: קיצורים נפתחים, סימנים הופכים למילים, ואותיות
+    לועזיות בודדות (Q, P, X) נאמרות בשמן. הכתוביות על המסך נשארות כמו שהן.
+    """
+    out = text or ""
+    for pattern, spoken in SPOKEN:
+        out = re.sub(pattern, spoken, out)
+    out = re.sub(r"(?<![A-Za-z])([A-Z])(\d?)(?![A-Za-z])",
+                 lambda m: LATIN.get(m.group(1), m.group(1)) + (f" {m.group(2)}" if m.group(2) else ""), out)
+    out = re.sub(r"\s+([,.?!])", r"\1", out)
+    out = re.sub(r",\s*,", ",", out)
+    return re.sub(r"\s+", " ", out).strip(" ,")
+
+
 async def speak(text: str) -> Optional[bytes]:
     """קטע קצר -> mp3. קודם הקול הטבעי (כשהוא מוגדר), אחרת edge-tts."""
     from app import tts, tutor_teach
@@ -508,6 +541,7 @@ async def speak(text: str) -> Optional[bytes]:
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()
     if key in _audio:
         return _audio[key]
+    text = speakable(text)
     pcm = None
     if tts.GEMINI_TTS_MODEL:
         for _ in range(2):                            # ניסיון שני לפני מעבר לקול אחר באמצע משפט
@@ -1110,6 +1144,12 @@ body{padding-right:var(--rail)}
 #rail button.dayonly{display:none}body.day #rail button.dayonly{display:flex}
 #rail button i{font-style:normal;font-size:1.35rem}
 #rail button.on{background:#2a3157;color:var(--ink)}
+#rail i{display:block;line-height:0}
+#rail svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.m.t .sent{transition:background .25s,color .25s;border-radius:4px}
+.m.t.live .sent{color:var(--dim)}.m.t.live .sent.said{color:var(--ink)}
+.m.t.live .sent.now{color:#fff;background:rgba(91,140,255,.22)}
+.m.t .part{display:block;margin:0 0 .55em}
 body.noguide #guide{opacity:0!important}
 .m.verdict{font-weight:600}.m.verdict.right{color:#6fdc8c}.m.verdict.wrong{color:#ff8f8f}.m.verdict.partial{color:#f3c969}
 #steps li.sub{list-style:none;margin-inline-start:14px;color:var(--dim);font-size:.9em}
@@ -1259,18 +1299,18 @@ body.guided #cap{padding-left:112px;min-height:46px}
 </div>
 <header><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
 <nav id="rail" aria-label="סרגל צד">
-  <button data-pane="plan" class="dayonly" title="מערך שיעור"><i>📋</i><span>מערך שיעור</span></button>
-  <button data-pane="notes" title="מחברת"><i>📓</i><span>מחברת</span></button>
-  <button data-pane="calc" title="מחשבון פיננסי"><i>🧮</i><span>מחשבון</span></button>
-  <button data-pane="formulas" title="דף נוסחאות"><i>📐</i><span>נוסחאות</span></button>
-  <button data-pane="sketch" title="לוח ציור"><i>✍️</i><span>ציור</span></button>
-  <button data-pane="progress" title="התקדמות"><i>📊</i><span>התקדמות</span></button>
-  <button data-pane="mistakes" title="יומן טעויות"><i>📒</i><span>טעויות</span></button>
-  <button data-pane="upcoming" title="המפגשים הבאים"><i>📅</i><span>מפגשים</span></button>
-  <button data-pane="marks" title="סימניות"><i>🔖</i><span>סימניות</span></button>
-  <button data-pane="ask" title="חיפוש בחומר"><i>🔍</i><span>חיפוש</span></button>
-  <button data-pane="voice" title="הגדרות קול"><i>🎚️</i><span>קול</span></button>
-  <button data-pane="look" title="דמות המורה"><i>🧑‍🏫</i><span>דמות</span></button>
+  <button data-pane="plan" class="dayonly" title="מערך שיעור"><i><svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="16" y2="15"/></svg></i><span>מערך שיעור</span></button>
+  <button data-pane="notes" title="מחברת"><i><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></i><span>מחברת</span></button>
+  <button data-pane="calc" title="מחשבון פיננסי"><i><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11.01"/><line x1="12" y1="11" x2="12" y2="11.01"/><line x1="16" y1="11" x2="16" y2="11.01"/><line x1="8" y1="15" x2="8" y2="15.01"/><line x1="12" y1="15" x2="12" y2="15.01"/><line x1="16" y1="15" x2="16" y2="15.01"/><line x1="8" y1="19" x2="8" y2="19.01"/><line x1="12" y1="19" x2="12" y2="19.01"/><line x1="16" y1="19" x2="16" y2="19.01"/></svg></i><span>מחשבון</span></button>
+  <button data-pane="formulas" title="דף נוסחאות"><i><svg viewBox="0 0 24 24"><path d="M18 5H6l7 7-7 7h12"/></svg></i><span>נוסחאות</span></button>
+  <button data-pane="sketch" title="לוח ציור"><i><svg viewBox="0 0 24 24"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></i><span>ציור</span></button>
+  <button data-pane="progress" title="התקדמות"><i><svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></i><span>התקדמות</span></button>
+  <button data-pane="mistakes" title="יומן טעויות"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></i><span>טעויות</span></button>
+  <button data-pane="upcoming" title="המפגשים הבאים"><i><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></i><span>מפגשים</span></button>
+  <button data-pane="marks" title="סימניות"><i><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></i><span>סימניות</span></button>
+  <button data-pane="ask" title="חיפוש בחומר"><i><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></i><span>חיפוש</span></button>
+  <button data-pane="voice" title="הגדרות קול"><i><svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></i><span>קול</span></button>
+  <button data-pane="look" title="דמות המורה"><i><svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></i><span>דמות</span></button>
 </nav>
 <aside id="drawer" aria-hidden="true">
   <div class="top"><b id="drawerTitle"></b><button id="drawerClose" title="סגירה">✕</button></div>
@@ -1552,7 +1592,19 @@ function guideCheer() {                              // תשובה נכונה: �
 addEventListener("resize", () => moveGuide());
 function bubble(cls, text, parts, cues) {
   const d = document.createElement("div");
-  d.className = "m " + cls; d.textContent = text;
+  d.className = "m " + cls;
+  if (cls === "t" && parts && parts.length) {        // משפט-משפט, כדי לסמן את מה שנאמר עכשיו
+    parts.forEach((p, i) => {
+      const block = document.createElement("span"); block.className = "part";
+      let at = 0;
+      p.split(/(?<=[.!?])\s+/).forEach(sen => {
+        const sp = document.createElement("span"); sp.className = "sent"; sp.textContent = sen + " ";
+        sp.dataset.p = i; sp.dataset.a = at; at += sen.length + 1; sp.dataset.b = at;
+        block.appendChild(sp);
+      });
+      d.appendChild(block);
+    });
+  } else d.textContent = text;
   if (cls === "t" && parts && parts.length) {        // כל הסבר אפשר לשמוע שוב, עם הלוח שלו
     const b = document.createElement("button");
     b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts, cues, d);
@@ -2079,8 +2131,10 @@ async function sendTurn(text, again) {
 }
 
 // ---- הקראה: קטע אחרי קטע; הבא מוכן בזמן שהנוכחי מתנגן
+const audioLen = new Map();                         // כתובת -> אורך בשניות, לפי גודל הקובץ (64kbps קבוע)
 function fetchAudio(text, again) {
-  return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => URL.createObjectURL(b))
+  return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => {
+    const url = URL.createObjectURL(b); audioLen.set(url, b.size * 8 / 64000); return url; })
     .catch(() => again ? null : fetchAudio(text, true));        // ניסיון שני, שלא ידולג קטע באמצע
 }
 async function speak(parts, cues, el) {
@@ -2096,13 +2150,30 @@ async function speak(parts, cues, el) {
   // והטקסט נגלל יחד עם הדיבור, כדי שהמשפט שנאמר עכשיו יהיה על המסך
   const total = parts.reduce((n, p) => n + p.length, 0) || 1;
   let before = 0;
+  let nowEl = null;
   const follow = (i, frac) => {
     if (!el || !el.isConnected) return;
+    const pos = frac * parts[i].length;
+    const sents = el.querySelectorAll('.sent[data-p="' + i + '"]');
+    if (sents.length) {                              // המשפט שנאמר עכשיו מסומן ונשאר מול העיניים
+      let cur = sents[sents.length - 1];
+      for (const sp of sents) if (pos < +sp.dataset.b) { cur = sp; break; }
+      if (cur !== nowEl) {
+        el.classList.add("live");
+        el.querySelectorAll(".sent").forEach(sp => { sp.classList.remove("now");
+          if (+sp.dataset.p < i || (+sp.dataset.p === i && +sp.dataset.b <= +cur.dataset.a)) sp.classList.add("said"); });
+        cur.classList.add("now"); nowEl = cur;
+        const top = cur.offsetTop - talk.offsetTop - talk.clientHeight * 0.3;
+        talk.scrollTo({top: Math.max(0, top), behavior: "smooth"});
+      }
+      return;
+    }
     const room = el.offsetHeight - talk.clientHeight * 0.55;
     if (room <= 0) return;
     const at = (before + frac * parts[i].length) / total;
     talk.scrollTop = Math.max(0, el.offsetTop - talk.offsetTop - 6 + at * room);
   };
+  const settle = () => { if (el && el.isConnected) { el.classList.remove("live"); el.querySelectorAll(".sent").forEach(sp => sp.classList.remove("now", "said")); } };
   due(0, 0);
   if (handsFree && mode === "teach" && !teachDone) startListening(true);   // קטיעה בדיבור: רק בזמן הסבר
   // כל הקטעים מוזמנים מראש (עד שלושה במקביל), כדי שלא תהיה שתיקה בין קטע לקטע
@@ -2111,27 +2182,33 @@ async function speak(parts, cues, el) {
   for (let i = 0; i < parts.length; i++) {
     order(i); order(i + 1); order(i + 2);
     const url = await urls[i];
-    if (mine !== playToken) { flush(); return; }     // נקטעה: הלוח מציג את המצב הסופי של התור
-    due(i, 0);
+    if (mine !== playToken) { flush(); settle(); return; }     // נקטעה: הלוח מציג את המצב הסופי של התור
+    due(i, 0); follow(i, 0);
     if (!url) { due(i, 1); before += parts[i].length; continue; }   // בלי קול: הכתוביות נשארות
     await new Promise(done => {
-      const finish = () => { audioEl.onended = audioEl.onerror = audioEl.onpause = audioEl.ontimeupdate = null; URL.revokeObjectURL(url); done(); };
+      const finish = () => { audioEl.onended = audioEl.onerror = audioEl.onpause = audioEl.ontimeupdate = null; audioLen.delete(url); URL.revokeObjectURL(url); done(); };
       audioEl.onended = audioEl.onerror = audioEl.onpause = finish;
-      audioEl.ontimeupdate = () => {
-        if (mine !== playToken || !audioEl.duration) return;
-        const frac = Math.min(1, audioEl.currentTime / audioEl.duration);
+      // בטלפונים האורך של קובץ שמע כזה לא תמיד ידוע לנגן (Infinity), ואז המסך והלוח
+      // לא התקדמו עם הדיבור: לוקחים את האורך מגודל הקובץ
+      const known = audioLen.get(url) || 0;
+      const tick = () => {
+        if (mine !== playToken) return;
+        const dur = isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : known;
+        if (!dur) return;
+        const frac = Math.min(1, audioEl.currentTime / dur);
         due(i, frac); follow(i, frac);
       };
+      audioEl.ontimeupdate = tick;
       audioEl.src = url; playing = true;
       audioEl.playbackRate = audioEl.defaultPlaybackRate || 1;
       audioEl.onplaying = () => guideTalk(true);
       audioEl.play().catch(finish);
     });
     playing = false; audioEl.onplaying = null; guideTalk(false);
-    if (mine !== playToken) { flush(); return; }
+    if (mine !== playToken) { flush(); settle(); return; }
     due(i, 1); before += parts[i].length;
   }
-  flush();
+  flush(); settle();
   if (mine === playToken && state === "speaking") setState("idle");
 }
 function stopSpeaking() {
