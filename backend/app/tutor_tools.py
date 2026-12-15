@@ -267,7 +267,7 @@ def mistake_question(live: dict, qid) -> dict:
     quiz.setdefault("seen", [])
     tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?", (json.dumps(quiz), live["token"]))
     return {"q": {"id": q["id"], "stem": tutor.fix_terms(_plain(q["stem"]), q["exam"]),
-                  "topic": q.get("topic") or "",
+                  "topic": tutor.fix_terms(q.get("topic") or "", q["exam"]),
                   "options": [tutor.fix_terms(_plain(o), q["exam"]) if isinstance(o, str) else o
                               for o in json.loads(q["options"])] if q["kind"] == "mcq" else None}}
 
