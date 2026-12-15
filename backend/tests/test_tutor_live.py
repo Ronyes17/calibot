@@ -752,3 +752,13 @@ def test_speech_parts_ramp_up_and_arabic_is_removed_from_topics(fresh):
     assert len(parts[2]) > tutor_live.SECOND_PART
     assert tutor.fix_terms("שינויים על העקומה مقابل שינויים של העקומה", "economics") == \
         "שינויים על העקומה לעומת שינויים של העקומה"
+
+
+def test_text_is_made_speakable_before_the_voice_engine():
+    f = tutor_live.speakable
+    assert f('המחיר P עלה ב-20% (מ-1,000 ש"ח ל-1,200 ש"ח), ולכן Q1 ירדה.') == \
+        "המחיר פי עלה ב-20 אחוז, מ-1000 שקלים ל-1200 שקלים, ולכן קיו 1 ירדה."
+    assert f('התמ"ג = C + I, וכו\'') == "התוצר המקומי הגולמי שווה סי ועוד איי, וכולי"
+    assert f("עקומת ההיצע זזה ימינה.") == "עקומת ההיצע זזה ימינה."      # טקסט רגיל לא משתנה
+    assert "GDP" in f("ה-GDP עלה")                                      # ראשי תיבות לועזיים נשארים
+    assert "audioLen" in tutor_live.PAGE and "isFinite(audioEl.duration)" in tutor_live.PAGE
