@@ -536,6 +536,11 @@ def speakable(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip(" ,")
 
 
+NATURAL_STICKY = 900            # שניות שבהן נשארים עם הקול הטבעי אחרי הצלחה
+_natural_at = -1e9
+_tts_gate = __import__("asyncio").Semaphore(3)        # לא יותר משלוש הקלטות במקביל
+
+
 async def speak(text: str) -> Optional[bytes]:
     """קטע קצר -> mp3. קודם הקול הטבעי (כשהוא מוגדר), אחרת edge-tts."""
     from app import tts, tutor_teach
@@ -548,10 +553,22 @@ async def speak(text: str) -> Optional[bytes]:
     text = speakable(text)
     pcm = None
     if tts.GEMINI_TTS_MODEL:
-        for _ in range(2):                            # ניסיון שני לפני מעבר לקול אחר באמצע משפט
-            pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=90.0)
+        # קול אחד לכל השיעור: כשהקול הטבעי עבד בדקות האחרונות, כישלון רגעי (עומס, שלוש
+        # בקשות במקביל) לא מעביר קטע אחד לקול אחר. מנסים שוב, בהמתנה הולכת וגדלה.
+        import asyncio
+        import time
+        global _natural_at
+        recent = time.monotonic() - _natural_at < NATURAL_STICKY
+        for wait in ((0, 1.5, 4, 8) if recent else (0, 1.5)):
+            if wait:
+                await asyncio.sleep(wait)
+            async with _tts_gate:
+                pcm = await tts.gemini_pcm(text, style=tutor_teach.LESSON_STYLE, timeout=90.0)
             if pcm:
+                _natural_at = time.monotonic()
                 break
+        if not pcm:
+            logger.warning("הקול הטבעי נכשל לקטע של %d תווים, עוברת לקול החלופי", len(text))
     if not pcm:
         pcm = await tutor_teach._edge_pcm(text)
     if not pcm:
