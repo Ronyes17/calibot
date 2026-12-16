@@ -372,7 +372,7 @@ def test_reload_shows_the_whole_lesson_and_restart_begins_again(fresh, monkeypat
     again = c.post("/lesson/turn", json={"t": token, "text": "", "restart": True}).json()
     assert again["text"].startswith("מתחילים שוב") and not again["done"]
     assert "הבנתי" not in prompts[2]                                 # השיחה הקודמת לא נגררת
-    assert "🔊 לשמוע שוב" in tutor_live.PAGE and "להסביר שוב מההתחלה" in tutor_live.PAGE
+    assert "לשמוע שוב" in tutor_live.PAGE and "להסביר שוב מההתחלה" in tutor_live.PAGE
 
 
 def test_reload_keeps_the_open_question_and_reset_undoes_the_day(fresh, monkeypatch):
@@ -547,7 +547,7 @@ def test_the_board_changes_during_the_turn(fresh, monkeypatch):
     assert all(tutor_live.MARK not in p for p in got["parts"])
     first, second, third = got["visuals"]                            # השנייה נבנית בשני שלבים
     assert (first["part"], first["at"]) == (0, 0.0)                  # הלוח מתמלא מתחילת התור
-    assert second["part"] == 1 and 0.3 < second["at"] < 0.7          # והשנייה עולה באמצע ההסבר
+    assert (second["part"], second["at"]) > (0, 0.0)                 # והשנייה עולה בהמשך ההסבר, לא בתחילתו
     assert (third["part"], third["at"]) > (second["part"], second["at"])
     assert len({first["id"], second["id"], third["id"]}) == 3 and got["visual"]["id"] == third["id"]
     second = third

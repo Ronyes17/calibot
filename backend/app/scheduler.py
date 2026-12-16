@@ -578,6 +578,8 @@ def start_scheduler(deps: Deps) -> AsyncIOScheduler:
         if not tutor_rg.pause_until():
             from app import tutor
             logger.info("ניסוח שאלות בסגנון הבחינה: %s", await tutor.restyle_questions())
+            from app import tutor_audit
+            logger.info("ביקורת נכונות של שאלות: %s", await tutor_audit.run())
 
     scheduler.add_job(
         _study_fill, CronTrigger(minute=25),
