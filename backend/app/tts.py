@@ -82,11 +82,14 @@ def _trim_clipped_burst(pcm: bytes, rate: int = PCM_RATE) -> bytes:
     if k < 0 or peaks[k] > QUIET_PEAK:
         return pcm                                    # אין שקט לפני: זה דיבור חזק, לא הפרץ
     quiet_end = k
-    while k > 0 and peaks[k - 1] <= QUIET_PEAK and quiet_end - k < 10:
+    while k > 0 and peaks[k - 1] <= QUIET_PEAK and quiet_end - k < 25:
         k -= 1
     if quiet_end - k + 1 < 2:
         return pcm                                    # שקט של חלון בודד אינו הפסקה
-    keep = (len(pcm) // 2 - look) + (k + 2) * win     # 20 אלפיות שנייה לתוך השקט
+    # לפני הפרץ יש לפעמים רחש חלש (כ-80 אלפיות שנייה). חותכים בנקודה השקטה ביותר
+    # שבין סוף הדיבור לפרץ: מה שלפניה הוא דעיכת המילה האחרונה, מה שאחריה רחש.
+    cut = min(range(k, quiet_end + 1), key=lambda i: (peaks[i], i))
+    keep = (len(pcm) // 2 - look) + (cut + 1) * win
     return pcm[:keep * 2]
 
 
