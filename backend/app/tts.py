@@ -44,17 +44,19 @@ TAIL_KEEP_MS = 60
 SILENT_RMS = 104                # ‎-50dB מתחת לעוצמה המרבית
 
 
-BURST_PEAK = 20000              # פרץ הרעש שבסוף הקלטה מגיע לעוצמה המרבית; דיבור רחוק ממנה
-BURST_RATIO = 2.5               # ולפחות פי כמה מהשיאים של הדיבור שלפניו
-BURST_MS = 350
+HOT_PEAK = 30000                # חלון שמגיע (כמעט) לעוצמה המרבית
+HOT_WINDOWS = 3                 # כמה חלונות כאלה בסוף ההקלטה הם הפרץ
+BURST_MS = 400                  # הפרץ כולו נמצא בחלק הזה של סוף ההקלטה
+QUIET_PEAK = 3000               # השקט שלפני הפרץ
 
 
 def _trim_clipped_burst(pcm: bytes, rate: int = PCM_RATE) -> bytes:
     """
-    נמדד על הקלטות אמיתיות: הדיבור דועך, אחרי כ-50 אלפיות שנייה של שקט חלקי בא
-    פרץ של כ-170 אלפיות שנייה בעוצמה המרבית, חזק בהרבה מכל הדיבור. השקט שלפניו
-    קצר ולא מוחלט, ולכן הכלל של "שתיקה ארוכה ואז רעש" מפספס אותו. כאן מזהים את
-    הפרץ לפי העוצמה שלו ביחס לדיבור, וחותכים מנקודת השקט שלפניו.
+    נמדד על 16 הקלטות אמיתיות מהשרת, ונמצא בכולן: הדיבור דועך, אחרי 50 עד 100
+    אלפיות שנייה של שקט בא פרץ רעש של כ-170 אלפיות שנייה בעוצמה המרבית. הדיבור
+    עצמו מגיע עד כ-85% מהמרב ולא יותר, ולכן הסימן הוא כמה חלונות של 10 אלפיות
+    שנייה שמגיעים למרב, ב-400 אלפיות השנייה האחרונות, אחרי שקט. חותכים מתחילת
+    השקט הזה, כך שסוף המילה האחרונה נשאר.
     """
     import array
     win = rate // 100
@@ -69,19 +71,22 @@ def _trim_clipped_burst(pcm: bytes, rate: int = PCM_RATE) -> bytes:
     while end >= 0 and peaks[end] < SILENT_RMS * 2:
         end -= 1
     first = max(0, end - BURST_MS // 10)
-    before = sorted(peaks[max(0, first - 120):first])
-    if len(before) < 30:
+    hot = [i for i in range(first, end + 1) if peaks[i] >= HOT_PEAK]
+    if len(hot) < HOT_WINDOWS:
         return pcm
-    ref = before[int(len(before) * 0.95)]
-    floor = max(BURST_PEAK, ref * BURST_RATIO)
-    burst = next((i for i in range(first, end + 1) if peaks[i] >= floor), None)
-    if burst is None:
-        return pcm
-    lo = max(0, burst - 12)                           # נקודת השקט שלפני הפרץ
-    cut = min(range(lo, burst), key=lambda i: peaks[i]) if burst > lo else burst
-    if peaks[cut] > ref:                              # אין דעיכה לפני הפרץ: זה לא הדפוס הזה
-        return pcm
-    keep = (len(pcm) // 2 - look) + (cut + 1) * win
+    k = hot[0] - 1
+    onset = 0
+    while k >= 0 and peaks[k] > QUIET_PEAK and onset < 3:   # העלייה של הפרץ עצמו
+        k -= 1
+        onset += 1
+    if k < 0 or peaks[k] > QUIET_PEAK:
+        return pcm                                    # אין שקט לפני: זה דיבור חזק, לא הפרץ
+    quiet_end = k
+    while k > 0 and peaks[k - 1] <= QUIET_PEAK and quiet_end - k < 10:
+        k -= 1
+    if quiet_end - k + 1 < 2:
+        return pcm                                    # שקט של חלון בודד אינו הפסקה
+    keep = (len(pcm) // 2 - look) + (k + 2) * win     # 20 אלפיות שנייה לתוך השקט
     return pcm[:keep * 2]
 
 
