@@ -35,10 +35,54 @@ GEMINI_TTS_STYLE = os.getenv(
     "דברי בעברית, בטון חם, טבעי ושיחתי, כמו עוזרת אישית שמדברת עם חבר:")
 
 
+GEMINI_TTS_TEMPERATURE = os.getenv("TTS_GEMINI_TEMPERATURE", "0.5")
+_steady = True
+
 PCM_RATE = 24000
 TAIL_GAP_MS, TAIL_BURST_MS = 150, 300
 TAIL_KEEP_MS = 60
 SILENT_RMS = 104                # ‎-50dB מתחת לעוצמה המרבית
+
+
+BURST_PEAK = 20000              # פרץ הרעש שבסוף הקלטה מגיע לעוצמה המרבית; דיבור רחוק ממנה
+BURST_RATIO = 2.5               # ולפחות פי כמה מהשיאים של הדיבור שלפניו
+BURST_MS = 350
+
+
+def _trim_clipped_burst(pcm: bytes, rate: int = PCM_RATE) -> bytes:
+    """
+    נמדד על הקלטות אמיתיות: הדיבור דועך, אחרי כ-50 אלפיות שנייה של שקט חלקי בא
+    פרץ של כ-170 אלפיות שנייה בעוצמה המרבית, חזק בהרבה מכל הדיבור. השקט שלפניו
+    קצר ולא מוחלט, ולכן הכלל של "שתיקה ארוכה ואז רעש" מפספס אותו. כאן מזהים את
+    הפרץ לפי העוצמה שלו ביחס לדיבור, וחותכים מנקודת השקט שלפניו.
+    """
+    import array
+    win = rate // 100
+    look = min(len(pcm) // 2, rate * 2)
+    if look < win * 60:
+        return pcm
+    tail = array.array("h")
+    tail.frombytes(pcm[len(pcm) - look * 2:])
+    wins = [tail[i:i + win] for i in range(0, len(tail) - win + 1, win)]
+    peaks = [max(abs(v) for v in w) for w in wins]
+    end = len(wins) - 1
+    while end >= 0 and peaks[end] < SILENT_RMS * 2:
+        end -= 1
+    first = max(0, end - BURST_MS // 10)
+    before = sorted(peaks[max(0, first - 120):first])
+    if len(before) < 30:
+        return pcm
+    ref = before[int(len(before) * 0.95)]
+    floor = max(BURST_PEAK, ref * BURST_RATIO)
+    burst = next((i for i in range(first, end + 1) if peaks[i] >= floor), None)
+    if burst is None:
+        return pcm
+    lo = max(0, burst - 12)                           # נקודת השקט שלפני הפרץ
+    cut = min(range(lo, burst), key=lambda i: peaks[i]) if burst > lo else burst
+    if peaks[cut] > ref:                              # אין דעיכה לפני הפרץ: זה לא הדפוס הזה
+        return pcm
+    keep = (len(pcm) // 2 - look) + (cut + 1) * win
+    return pcm[:keep * 2]
 
 
 def trim_tail(pcm: bytes, rate: int = PCM_RATE) -> bytes:
@@ -52,6 +96,7 @@ def trim_tail(pcm: bytes, rate: int = PCM_RATE) -> bytes:
     """
     import array
     import math
+    pcm = _trim_clipped_burst(pcm, rate)
     win = rate // 100                                 # 10 אלפיות שנייה
     look = min(len(pcm) // 2, int(rate * 1.5))
     if look < win * 40:
@@ -97,6 +142,7 @@ async def gemini_pcm(text: str, style: Optional[str] = None,
         return None
     import base64
     import httpx
+    global _steady
     style = GEMINI_TTS_STYLE if style is None else style
     body = {
         "contents": [{"parts": [{"text": f"{style}\n{text}" if style else text}]}],
@@ -106,12 +152,18 @@ async def gemini_pcm(text: str, style: Optional[str] = None,
                 "prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE}}},
         },
     }
+    if _steady and GEMINI_TTS_TEMPERATURE:            # פחות אקראיות: אותו קול ואותה נימה בין הקלטות
+        body["generationConfig"]["temperature"] = float(GEMINI_TTS_TEMPERATURE)
+    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+           f"{GEMINI_TTS_MODEL}:generateContent")
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{GEMINI_TTS_MODEL}:generateContent",
-                headers={"x-goog-api-key": key}, json=body)
+            resp = await client.post(url, headers={"x-goog-api-key": key}, json=body)
+            if resp.status_code == 400 and "temperature" in body["generationConfig"]:
+                _steady = False                       # המודל לא מקבל את הפרמטר: בלי, ולא לנסות שוב
+                logger.warning("Gemini TTS דחה temperature: %s", resp.text[:200])
+                del body["generationConfig"]["temperature"]
+                resp = await client.post(url, headers={"x-goog-api-key": key}, json=body)
         if resp.status_code >= 400:
             logger.warning("Gemini TTS %s: %s", resp.status_code, resp.text[:300])
             return None
