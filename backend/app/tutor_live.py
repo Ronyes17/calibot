@@ -38,9 +38,13 @@ MAX_SPEAK = 1000                # אורך קטע להקראה
 # כל קטע מוקלט בנפרד, וכל מעבר בין קטעים נשמע כתפר: הקול נפתח מחדש. לכן
 # מעט קטעים וארוכים: פתיחה קצרה שמתחילה להתנגן מהר, ובזמן שהיא מתנגנת
 # שאר התשובה מוקלט כיחידה אחת, פסקה שלמה ולא משפט-משפט.
-FIRST_PART = 280                # הקטע הראשון בתשובה
-MIN_FIRST = 140                 # ולא קצר מזה: הוא מכסה את הזמן שלוקח להקליט את ההמשך
-SECOND_PART = 450               # הקטע השני: ההקלטה שלו צריכה להסתיים בזמן שהראשון מתנגן
+# קטעי ההקראה גדלים בהדרגה. נמדד בשרת: מנוע הקול מקליט כ-3 שניות ועוד שנייה לכל 45
+# תווים, והשמע נמשך שנייה לכל 11 תווים. פתיחה קצרה מתחילה לדבר אחרי כ-5 שניות,
+# וכל קטע מספיק להיות מוכן בזמן שקודמיו מתנגנים, בלי שתיקה בתפר.
+FIRST_PART = 160                # הקטע הראשון בתשובה: משפט או שניים
+MIN_FIRST = 80                  # ולא קצר מזה
+SECOND_PART = 300               # השני
+THIRD_PART = 600                # השלישי
 PART = 900                      # שאר הקטעים
 PART_PAUSE = 0.35               # שניות של שקט בסוף כל קטע הקראה
 FADE_IN, FADE_OUT = 0.015, 0.08   # כניסה ויציאה רכות: הקלטה שנחתכת בבת אחת נשמעת כנקישה
@@ -201,7 +205,7 @@ def sentences(text: str) -> list[str]:
     def limit() -> int:
         if not parts:
             return PART if len(current) < MIN_FIRST else FIRST_PART
-        return SECOND_PART if len(parts) == 1 else PART   # קטע שני בינוני: מוכן לפני שהראשון נגמר
+        return (SECOND_PART, THIRD_PART)[len(parts) - 1] if len(parts) <= 2 else PART
 
     for block in re.split(r"\n\s*\n", (text or "").strip()):
         block = re.sub(r"\s+", " ", block).strip()
@@ -1103,13 +1107,18 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
 <title>שיעור חי עם ניקול</title>
+<meta name="theme-color" content="#1a1f36">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>try{const p=JSON.parse(localStorage.getItem("view")||"{}");if(p.theme)document.documentElement.dataset.theme=p.theme;if(p.fs)document.documentElement.style.setProperty("--fs",p.fs);}catch(e){}</script>
 <style>
-:root{--bg:#0f1220;--card:#1a1f36;--ink:#eef0fb;--dim:#9aa0c3;--acc:#5b8cff;--ok:#39c98a;--warn:#ffb454}
+:root{--bg:#0f1220;--card:#1a1f36;--s0:#12162b;--s2:#2a3157;--line:#2a3157;--me:#27407a;--ink:#eef0fb;--dim:#a3a9cc;--acc:#5b8cff;--acc-ink:#fff;--ok:#39c98a;--warn:#ffb454;--bad:#ff8f8f;--fs:1}
+:root[data-theme=light]{--bg:#f4f6fb;--card:#ffffff;--s0:#eef1f8;--s2:#e3e8f4;--line:#d3d9e8;--me:#dbe6ff;--ink:#1b2136;--dim:#566080;--acc:#2f5fe0;--ok:#16794f;--warn:#a05a00;--bad:#b3261e}
 *{box-sizing:border-box}html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif;display:flex;flex-direction:column}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Heebo","Assistant",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;font-size:calc(16px * var(--fs));display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--card)}
 header b{font-size:1.02rem;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#pill{font-size:.82rem;padding:5px 11px;border-radius:999px;background:#2a3157;color:var(--dim);white-space:nowrap}
+#pill{font-size:.82rem;padding:5px 11px;border-radius:999px;background:var(--s2);color:var(--dim);white-space:nowrap}
 #pill.listen{background:#143c2c;color:var(--ok)}#pill.speak{background:#1c2f66;color:#bcd0ff}#pill.think{background:#3d3117;color:var(--warn)}
 main{flex:1;display:flex;flex-direction:column;gap:10px;padding:10px;min-height:0}
 #board{flex:1.4;min-height:0;background:#fff;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;position:relative}
@@ -1119,31 +1128,31 @@ main{flex:1;display:flex;flex-direction:column;gap:10px;padding:10px;min-height:
 #cap:empty{display:none}
 #talk{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
 .m{max-width:92%;padding:9px 12px;border-radius:14px;line-height:1.5;font-size:1rem;white-space:pre-wrap}
-.m.t{background:var(--card);align-self:flex-start}.m.s{background:#27407a;align-self:flex-end}
+.m.t{background:var(--card);align-self:flex-start}.m.s{background:var(--me);align-self:flex-end}
 .m.note{align-self:center;background:none;color:var(--dim);font-size:.85rem}
 footer{padding:10px;background:var(--card);display:flex;gap:8px;align-items:center;padding-bottom:max(10px,env(safe-area-inset-bottom))}
-button{font:inherit;border:0;border-radius:12px;padding:12px 14px;background:#2a3157;color:var(--ink);cursor:pointer}
+button{font:inherit;border:0;border-radius:12px;padding:12px 14px;background:var(--s2);color:var(--ink);cursor:pointer}
 button.main{background:var(--acc);color:#fff;font-weight:600;flex:1}
 button.rec{background:#c0392b;color:#fff}
 button:disabled{opacity:.45}
-#txt{flex:1;min-width:0;border:0;border-radius:12px;padding:12px;background:#0f1220;color:var(--ink);font:inherit}
+#txt{flex:1;min-width:0;border:0;border-radius:12px;padding:12px;background:var(--bg);color:var(--ink);font:inherit}
 #start{position:fixed;inset:0;background:rgba(15,18,32,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;z-index:30}
 #start h1{margin:0;font-size:1.5rem}#start p{margin:0;color:var(--dim);max-width:420px;line-height:1.6}
 #start button{font-size:1.1rem;padding:14px 34px;flex:none}
 label.sw{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:.9rem}
 header button{padding:7px 11px;font-size:.88rem;white-space:nowrap}
-.m .again{display:block;margin-top:8px;padding:5px 10px;font-size:.82rem;background:#2a3157;color:var(--dim)}
+.m .again{display:block;margin-top:8px;padding:5px 10px;font-size:.82rem;background:var(--s2);color:var(--dim)}
 .dayonly{display:none}body.day .dayonly{display:inline-block}
 body.noboard #board{display:none}
 /* סרגל צד: כפתור לכל אזור, ולחיצה פותחת את הפירוט שלו במגירה שלצידו */
 body{padding-right:var(--rail)}
 :root{--rail:64px}
 @media (max-width:600px){:root{--rail:48px}}
-#rail{position:fixed;top:0;right:0;bottom:0;width:var(--rail);background:#12162b;border-left:1px solid #2a3157;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px 4px;z-index:20}
+#rail{position:fixed;top:0;right:0;bottom:0;width:var(--rail);background:var(--s0);border-left:1px solid var(--s2);display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px 4px;z-index:20}
 #rail button{background:none;border-radius:10px;padding:8px 2px;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--dim);font-size:.68rem;line-height:1.15}
 #rail button.dayonly{display:none}body.day #rail button.dayonly{display:flex}
 #rail button i{font-style:normal;font-size:1.35rem}
-#rail button.on{background:#2a3157;color:var(--ink)}
+#rail button.on{background:var(--s2);color:var(--ink)}
 #rail i{display:block;line-height:0}
 #rail svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .m.t .sent{transition:background .25s,color .25s;border-radius:4px}
@@ -1154,9 +1163,9 @@ body.noguide #guide{opacity:0!important}
 .m.verdict{font-weight:600}.m.verdict.right{color:#6fdc8c}.m.verdict.wrong{color:#ff8f8f}.m.verdict.partial{color:#f3c969}
 #steps li.sub{list-style:none;margin-inline-start:14px;color:var(--dim);font-size:.9em}
 @media (max-width:600px){#rail button span{display:none}}
-#drawer{position:fixed;top:0;bottom:0;right:var(--rail);width:min(340px,calc(100vw - var(--rail) - 16px));background:var(--card);border-left:1px solid #2a3157;z-index:19;transform:translateX(calc(100% + var(--rail)));transition:transform .25s ease;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
+#drawer{position:fixed;top:0;bottom:0;right:var(--rail);width:min(340px,calc(100vw - var(--rail) - 16px));background:var(--card);border-left:1px solid var(--s2);z-index:19;transform:translateX(calc(100% + var(--rail)));transition:transform .25s ease;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
 #drawer.open{transform:none}
-#drawer .top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #2a3157}
+#drawer .top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--s2)}
 #drawer .top button{padding:4px 10px;background:none;font-size:1rem}
 #drawer section{display:none;padding:10px 14px;overflow-y:auto;flex:1}
 #drawer section.on{display:block}
@@ -1164,44 +1173,44 @@ body.noguide #guide{opacity:0!important}
 #drawer li.cur{color:var(--ink);font-weight:600}#drawer li.past{text-decoration:line-through;opacity:.6}
 #drawer .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
 #drawer .hint{color:var(--dim);font-size:.82rem;margin:8px 0 6px}
-#drawer .box{white-space:pre-wrap;line-height:1.5;background:#12162b;border-radius:10px;padding:10px;margin-top:8px;font-size:.92rem}
+#drawer .box{white-space:pre-wrap;line-height:1.5;background:var(--s0);border-radius:10px;padding:10px;margin-top:8px;font-size:.92rem}
 #drawer .box:empty{display:none}
-#drawer textarea,#drawer input[type=text],#drawer input:not([type]){width:100%;background:#12162b;color:var(--ink);border:1px solid #2a3157;border-radius:10px;padding:8px 10px;font:inherit;margin-top:6px}
+#drawer textarea,#drawer input[type=text],#drawer input:not([type]){width:100%;background:var(--s0);color:var(--ink);border:1px solid var(--s2);border-radius:10px;padding:8px 10px;font:inherit;margin-top:6px}
 #drawer .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
-#drawer .acts button{padding:7px 12px;font-size:.88rem;background:#2a3157}
+#drawer .acts button{padding:7px 12px;font-size:.88rem;background:var(--s2)}
 #drawer .acts button.main{background:var(--acc);color:#fff}
-#drawer .list .item{background:#12162b;border-radius:10px;padding:9px 11px;margin-top:6px;font-size:.9rem;line-height:1.45}
+#drawer .list .item{background:var(--s0);border-radius:10px;padding:9px 11px;margin-top:6px;font-size:.9rem;line-height:1.45}
 #drawer .list .item small{display:block;color:var(--dim);font-size:.78rem;margin-top:3px}
 #drawer .list .item .acts{margin-top:6px}
 #drawer .list .item .x{float:left;background:none;color:var(--dim);padding:0 6px;font-size:1rem}
 #drawer .tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
-#drawer .tabs button{padding:6px 10px;font-size:.85rem;background:#2a3157}
+#drawer .tabs button{padding:6px 10px;font-size:.85rem;background:var(--s2)}
 #drawer .tabs button.on{background:var(--acc);color:#fff}
 #drawer .f{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:.88rem}
 #drawer .f input{width:46%;margin:0;text-align:left;direction:ltr}
 #drawer .rng{display:block;margin:10px 0;color:var(--dim);font-size:.9rem}
 #drawer .rng input{width:100%;margin-top:4px}
-#drawer .bar{height:8px;background:#2a3157;border-radius:4px;overflow:hidden;margin:4px 0 2px}
+#drawer .bar{height:8px;background:var(--s2);border-radius:4px;overflow:hidden;margin:4px 0 2px}
 #drawer .bar i{display:block;height:100%;background:var(--acc)}
 #drawer .bar i.ok{background:#2aa876}#drawer .bar i.bad{background:#e05a5a}
 #drawer .kv{display:flex;justify-content:space-between;color:var(--dim);font-size:.82rem}
 #sketch{width:100%;height:auto;background:#fff;border-radius:10px;margin-top:8px;touch-action:none;cursor:crosshair}
 #drawer .pen{border:2px solid transparent}#drawer .pen.on{border-color:#fff}
-#drawer .formula{direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;background:#0f1324;padding:4px 8px;border-radius:6px;margin:4px 0;display:inline-block}
-#lookPreview{height:150px;display:flex;justify-content:center;align-items:flex-end;background:#12162b;border-radius:14px;margin-bottom:10px}
+#drawer .formula{direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;background:var(--s0);padding:4px 8px;border-radius:6px;margin:4px 0;display:inline-block}
+#lookPreview{height:150px;display:flex;justify-content:center;align-items:flex-end;background:var(--s0);border-radius:14px;margin-bottom:10px}
 #lookPreview svg{height:140px;width:auto;overflow:visible}
 #lookPreview .lids{display:none}
 #lookOptions h4{margin:12px 0 6px;font-size:.82rem;color:var(--dim);font-weight:500}
 #lookOptions .opts{display:flex;flex-wrap:wrap;gap:6px}
-#lookOptions .opts button{padding:6px 11px;font-size:.85rem;background:#2a3157}
+#lookOptions .opts button{padding:6px 11px;font-size:.85rem;background:var(--s2)}
 #lookOptions .opts button.on{background:var(--acc);color:#fff}
 #lookOptions .opts button.sw{width:32px;height:32px;padding:0;border-radius:50%;border:2px solid transparent}
 #lookOptions .opts button.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--acc)}
 .card{align-self:stretch;background:var(--card);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;line-height:1.55}
 .card .hd{color:var(--dim);font-size:.85rem}.card .stem{white-space:pre-wrap}
-.card .opt{text-align:right;background:#2a3157;padding:10px 12px}
+.card .opt{text-align:right;background:var(--s2);padding:10px 12px}
 .card .opt.ok{background:#17603f}.card .opt.bad{background:#7a2a2a}
-.card .fb{white-space:pre-wrap;font-size:.95rem;color:#d7dbf5}
+.card .fb{white-space:pre-wrap;font-size:.95rem;color:var(--ink)}
 .card .acts{display:flex;gap:8px;flex-wrap:wrap}
 .card .clock{font-size:1.6rem;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 @media (min-width:860px){main{flex-direction:row}#board{flex:1.5}#talk{flex:1}}
@@ -1261,6 +1270,46 @@ body.guided #cap{padding-left:112px;min-height:46px}
 #guide .say{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:#fff;color:#1c2140;border-radius:12px;padding:3px 9px;font-size:.8rem;white-space:nowrap;opacity:0;transition:opacity .3s}
 #guide .say.show{opacity:1}
 @media (prefers-reduced-motion:reduce){#guide,#guide *{animation:none!important;transition:none!important}}
+
+/* ---------- שכבת עיצוב אחידה: מיקוד מקלדת, מצבי כפתור, ערכת צבעים בהירה, התקדמות ---------- */
+html{-webkit-text-size-adjust:100%}
+button{min-height:44px;transition:background .15s,transform .05s,box-shadow .15s;font-weight:500}
+button:hover:not(:disabled){filter:brightness(1.08)}button:active:not(:disabled){transform:translateY(1px)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.main{color:var(--acc-ink);box-shadow:0 2px 10px rgba(47,95,224,.28)}
+header{border-bottom:1px solid var(--line);position:relative}
+header button{min-height:36px}
+#progress{position:absolute;left:0;right:0;bottom:-1px;height:3px;background:transparent;overflow:hidden}
+#progress i{display:block;height:100%;width:0;background:var(--acc);transition:width .4s}
+#board{border:1px solid var(--line);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.m{border:1px solid transparent}.m.t{border-color:var(--line)}
+.m .again{min-height:34px;display:inline-flex;align-items:center;gap:6px;margin:8px 0 0 6px;border:1px solid var(--line);background:transparent;color:var(--dim)}
+.card{border:1px solid var(--line);padding:14px;gap:10px}
+.card .hd{font-size:.8rem;letter-spacing:.01em}
+.card .stem{font-size:1.04rem;font-weight:500}
+.card .opt{border:1px solid var(--line);background:var(--s0);color:var(--ink);padding:12px 14px;line-height:1.5}
+.card .opt:hover:not(:disabled){border-color:var(--acc)}
+.card .opt.ok{background:rgba(57,201,138,.18);border-color:var(--ok);color:var(--ink)}
+.card .opt.bad{background:rgba(255,143,143,.16);border-color:var(--bad);color:var(--ink)}
+.card .opt:disabled{opacity:1}
+.card .fb{color:var(--ink);border-inline-start:3px solid var(--acc);padding-inline-start:10px}
+footer{border-top:1px solid var(--line)}
+#txt{border:1px solid var(--line)}#txt::placeholder{color:var(--dim)}
+#mic svg,#cut svg,.again svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+#mic{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+#start{background:var(--bg)}
+#start .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px 24px;max-width:460px;display:flex;flex-direction:column;gap:14px;align-items:center;box-shadow:0 8px 30px rgba(0,0,0,.18)}
+#start .mark{width:56px;height:56px;border-radius:16px;background:var(--acc);display:grid;place-items:center}
+#start .mark svg{width:30px;height:30px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#start label.sw{align-self:stretch;text-align:start}
+.m.verdict.right{color:var(--ok)}.m.verdict.wrong{color:var(--bad)}.m.verdict.partial{color:var(--warn)}
+.m.t.live .sent.now{color:var(--ink);background:rgba(91,140,255,.24)}
+:root[data-theme=light] #pill.listen{background:#dff3ea}:root[data-theme=light] #pill.speak{background:#dbe6ff;color:#1f3f99}:root[data-theme=light] #pill.think{background:#fdeccf}
+:root[data-theme=light] #cap{background:rgba(27,33,54,.86)}
+:root[data-theme=light] #drawer{box-shadow:-8px 0 24px rgba(27,33,54,.12)}
+#drawer .seg{display:flex;gap:6px;margin:6px 0 12px}#drawer .seg button{flex:1;min-height:38px;padding:6px 10px;background:var(--s2);font-size:.88rem}
+#drawer .seg button.on{background:var(--acc);color:var(--acc-ink)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style></head><body>
 <div id="guide" aria-hidden="true"><div class="say"></div>
 <svg viewBox="0 0 120 150" xmlns="http://www.w3.org/2000/svg">
@@ -1288,16 +1337,17 @@ body.guided #cap{padding-left:112px;min-height:46px}
     </g>
   </g>
 </svg></div>
-<div id="start">
-  <h1>🎥 שיעור חי עם ניקול</h1>
+<div id="start"><div class="panel">
+  <div class="mark"><svg viewBox="0 0 24 24"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 2.5 9 2.5 12 0v-5"/></svg></div>
+  <h1>שיעור חי עם ניקול</h1>
   <p id="topic"></p>
-  <p>מדברים חופשי, כמו בשיעור פרטי. הלוח מראה את מה שניקול מסבירה. אפשר לקטוע אותה בכפתור ✋, ואפשר גם להקליד.</p>
+  <p>מדברים חופשי, כמו בשיעור פרטי. הלוח מראה את מה שניקול מסבירה. אפשר לעצור אותה בכל רגע, ואפשר גם להקליד.</p>
   <label class="sw"><input type="checkbox" id="hands"> אני עם אוזניות: אפשר לקטוע אותה גם בדיבור</label>
   <label class="sw"><input type="checkbox" id="withGuide" checked> עם הדמות של המורה על המסך (בוחרים ומעצבים אותה בסרגל הצד)</label>
   <button class="main" id="go">מתחילים</button>
   <p id="startErr" style="color:var(--warn)"></p>
-</div>
-<header><b id="title">שיעור חי</b><span id="pill">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button></header>
+</div></div>
+<header><b id="title">שיעור חי</b><span id="pill" role="status" aria-live="polite">מתחברת…</span><button id="again" title="להסביר שוב מההתחלה">↺</button><button id="next" class="dayonly">הלאה ◀</button><div id="progress" aria-hidden="true"><i></i></div></header>
 <nav id="rail" aria-label="סרגל צד">
   <button data-pane="plan" class="dayonly" title="מערך שיעור"><i><svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="16" y2="15"/></svg></i><span>מערך שיעור</span></button>
   <button data-pane="notes" title="מחברת"><i><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></i><span>מחברת</span></button>
@@ -1309,7 +1359,7 @@ body.guided #cap{padding-left:112px;min-height:46px}
   <button data-pane="upcoming" title="המפגשים הבאים"><i><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></i><span>מפגשים</span></button>
   <button data-pane="marks" title="סימניות"><i><svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></i><span>סימניות</span></button>
   <button data-pane="ask" title="חיפוש בחומר"><i><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></i><span>חיפוש</span></button>
-  <button data-pane="voice" title="הגדרות קול"><i><svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></i><span>קול</span></button>
+  <button data-pane="voice" title="קול ותצוגה"><i><svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></i><span>קול</span></button>
   <button data-pane="look" title="דמות המורה"><i><svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></i><span>דמות</span></button>
 </nav>
 <aside id="drawer" aria-hidden="true">
@@ -1365,6 +1415,10 @@ body.guided #cap{padding-left:112px;min-height:46px}
     <label class="rng">עוצמה <span id="volVal">100%</span><input type="range" id="vol" min="0.2" max="1" step="0.05" value="1"></label>
     <label class="sw"><input type="checkbox" id="autoListen" checked> אחרי שהיא מסיימת לדבר, להקשיב לבד</label>
     <div class="hint">המהירות משנה את הקצב בלי לשנות את גובה הקול. הבחירה נשמרת בדפדפן.</div>
+    <div class="hint" style="margin-top:16px">תצוגה</div>
+    <div class="seg" id="themeSeg"><button data-v="">כהה</button><button data-v="light">בהירה</button></div>
+    <div class="hint">גודל הטקסט</div>
+    <div class="seg" id="fsSeg"><button data-v="0.9">קטן</button><button data-v="1">רגיל</button><button data-v="1.15">גדול</button><button data-v="1.3">גדול מאוד</button></div>
   </section>
   <section id="pane-look">
     <div id="lookPreview"></div>
@@ -1377,8 +1431,8 @@ body.guided #cap{padding-left:112px;min-height:46px}
   <div id="talk"></div>
 </main>
 <footer>
-  <button id="cut" title="לקטוע את ניקול">✋</button>
-  <button id="mic" class="main">🎙 דבר</button>
+  <button id="cut" title="לקטוע את ניקול" aria-label="לקטוע את ניקול"><svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
+  <button id="mic" class="main"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg><span>דבר</span></button>
   <input id="txt" placeholder="או להקליד…" autocomplete="off">
   <button id="send">שלח</button>
 </footer>
@@ -1404,7 +1458,7 @@ const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfA
 
 $("topic").textContent = DAY ? "כל המפגשים של היום במקום אחד: הסבר בשיחה חיה, תרגול והפסקות." : "הנושא: " + TOPIC;
 $("title").textContent = TOPIC;
-if (DAY) { document.body.classList.add("day"); document.querySelector("#start h1").textContent = "🎓 אזור הלמידה"; }
+if (DAY) { document.body.classList.add("day"); document.querySelector("#start h1").textContent = "אזור הלמידה"; }
 
 function setState(s, label) {
   state = s;
@@ -1412,7 +1466,7 @@ function setState(s, label) {
   pill.className = s === "listening" ? "listen" : s === "speaking" ? "speak" : s === "thinking" ? "think" : "";
   pill.textContent = label || {idle: "מוכנה", speaking: "ניקול מדברת", listening: "מקשיבה לך…",
                               thinking: "חושבת…", done: "השיעור הסתיים"}[s];
-  $("mic").textContent = s === "listening" ? "⏹ סיימתי לדבר" : "🎙 דבר";
+  $("mic").innerHTML = s === "listening" ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>סיימתי לדבר</span>' : '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg><span>דבר</span>';
   $("mic").classList.toggle("rec", s === "listening");
   $("mic").disabled = s === "thinking" || s === "done" || mode !== "teach";
   $("cut").disabled = mode !== "teach";
@@ -1607,11 +1661,11 @@ function bubble(cls, text, parts, cues) {
   } else d.textContent = text;
   if (cls === "t" && parts && parts.length) {        // כל הסבר אפשר לשמוע שוב, עם הלוח שלו
     const b = document.createElement("button");
-    b.className = "again"; b.textContent = "🔊 לשמוע שוב"; b.onclick = () => replay(parts, cues, d);
+    b.className = "again"; b.textContent = "לשמוע שוב"; b.onclick = () => replay(parts, cues, d);
     d.appendChild(b);
     if (mode === "teach") {                          // לא הבנתי: אותו חומר בדרך אחרת
       const o = document.createElement("button");
-      o.className = "again other"; o.textContent = "🤔 לא הבנתי, תסבירי אחרת";
+      o.className = "again other"; o.textContent = "לא הבנתי, תסבירי אחרת";
       o.onclick = () => { if (teachDone || mode !== "teach") return; sendTurn("לא הבנתי את ההסבר האחרון. תסבירי אותו שוב בדרך אחרת ופשוטה יותר, עם דוגמה מספרית, ואל תתקדמי לחומר חדש עד שאאשר שהבנתי."); };
       d.appendChild(o);
     }
@@ -1679,6 +1733,7 @@ function action(parent, label, fn, main) {
 function renderAgenda(j) {
   $("blockTitle").textContent = j.title || (j.agenda ? "המפגשים של היום" : j.finished ? "יום הלימודים הסתיים" : "");
   $("stop").style.display = j.steps ? "" : "none";    // 'מספיק להיום' רק כשיש מפגש פתוח
+  document.querySelector("#progress i").style.width = j.steps ? Math.round(100 * (j.step + 1) / j.steps.length) + "%" : "0";
   const ol = $("steps"); ol.textContent = "";
   (j.agenda || []).forEach(a => {                     // בין מפגשים: מה מחכה, עם השלבים
     const li = document.createElement("li"); li.className = "cur"; li.textContent = a.title; ol.appendChild(li);
@@ -1845,7 +1900,7 @@ $("again").onclick = restart;
 // ---- סרגל הצד והמגירה
 const PANES = {plan: "מערך שיעור", notes: "מחברת", calc: "מחשבון פיננסי", formulas: "דף נוסחאות", sketch: "לוח ציור",
                progress: "התקדמות", mistakes: "יומן טעויות", upcoming: "המפגשים הבאים", marks: "סימניות",
-               ask: "חיפוש בחומר", voice: "הגדרות קול", look: "דמות המורה"};
+               ask: "חיפוש בחומר", voice: "קול ותצוגה", look: "דמות המורה"};
 const PANE_OPEN = {notes: loadNotes, formulas: loadFormulas, progress: loadProgress, mistakes: loadMistakes,
                    upcoming: loadUpcoming, marks: loadMarks, sketch: initSketch, calc: initCalc};
 async function tool(op, extra) {
@@ -2333,6 +2388,21 @@ $("go").onclick = async () => {
   sendTurn("");
 };
 setState("idle");
+
+// תצוגה: ערכת צבעים וגודל טקסט, נשמרים בדפדפן
+(function () {
+  let view = {}; try { view = JSON.parse(localStorage.getItem("view") || "{}"); } catch (e) {}
+  const apply = () => {
+    if (view.theme) document.documentElement.dataset.theme = view.theme; else delete document.documentElement.dataset.theme;
+    document.documentElement.style.setProperty("--fs", view.fs || 1);
+    document.querySelectorAll("#themeSeg button").forEach(b => b.classList.toggle("on", (b.dataset.v || "") === (view.theme || "")));
+    document.querySelectorAll("#fsSeg button").forEach(b => b.classList.toggle("on", +b.dataset.v === +(view.fs || 1)));
+    try { localStorage.setItem("view", JSON.stringify(view)); } catch (e) {}
+  };
+  document.querySelectorAll("#themeSeg button").forEach(b => b.onclick = () => { view.theme = b.dataset.v; apply(); });
+  document.querySelectorAll("#fsSeg button").forEach(b => b.onclick = () => { view.fs = +b.dataset.v; apply(); });
+  apply();
+})();
 </script></body></html>"""
 
 
