@@ -57,6 +57,9 @@ def test_saturated_burst_right_after_the_last_word_is_cut():
     kept = array.array("h"); kept.frombytes(tts.trim_tail(pcm))
     assert len(speech) + len(decay) - 300 <= len(kept) <= len(speech) + len(decay) + len(hush)
     assert max(abs(v) for v in kept[-360:]) < 5000                   # הפרץ לא נשאר, גם לא החלק השני שלו
+    hiss = noise(80, 2400)                                           # רחש חלש לפני הפרץ: יורד גם הוא
+    kept = array.array("h"); kept.frombytes(tts.trim_tail((speech + decay + noise(40, 60) + hiss + burst).tobytes()))
+    assert len(speech) + len(decay) <= len(kept) <= len(speech) + len(decay) + rate * 45 // 1000
     clean = (speech + decay).tobytes()                               # הקלטה בלי פרץ
     assert tts.trim_tail(clean) == clean
     loud_word = (speech + hush + _voice(0.25, amp=28500)).tobytes()  # מילה אחרונה חזקה (87%) אחרי הפסקה
