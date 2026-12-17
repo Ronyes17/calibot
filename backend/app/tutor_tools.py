@@ -220,7 +220,8 @@ def progress() -> dict:
                     "days_left": (day - tutor._today()).days if day else None,
                     "lessons": lessons[:8]})
     streak = _streak()
-    return {"exams": out, "streak": streak}
+    from app import tutor_guided
+    return {"exams": out, "streak": streak, "calibration": tutor_guided.calibration()}
 
 
 def _streak() -> int:
@@ -406,7 +407,15 @@ async def op(live: dict, payload: dict) -> dict:
     if name == "answer":                              # תשובה ל'תרגל שוב', גם בשיעור חי בודד
         from app import tutor_live
         return await tutor_live.day_answer(live, payload.get("id"), payload.get("choice"),
-                                           str(payload.get("text") or ""))
+                                           str(payload.get("text") or ""), payload.get("conf"))
+    if name in ("guided", "guided_check", "teachback"):
+        from app import tutor_guided
+        if name == "guided":
+            return await tutor_guided.guided(payload.get("id"))
+        if name == "guided_check":
+            return await tutor_guided.guided_check(payload.get("id"), payload.get("twin"),
+                                                   str(payload.get("value") or ""))
+        return await tutor_guided.teach_back(live, str(payload.get("text") or ""))
     if name == "sketch":
         return await check_sketch(live, str(payload.get("png") or ""), str(payload.get("said") or ""))
     return {"error": "choice"}

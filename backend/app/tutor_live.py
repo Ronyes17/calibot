@@ -1021,7 +1021,7 @@ async def _check_open(q: dict, answer: str) -> tuple[str, int]:
     return verdict, 5 if "ציון: נכון" in verdict else 3 if "ציון: חלקי" in verdict else 0
 
 
-async def day_answer(live: dict, qid, choice, text: str) -> dict:
+async def day_answer(live: dict, qid, choice, text: str, conf: Optional[str] = None) -> dict:
     """תשובה לשאלה שהוצגה. נרשמת כמו תשובה בטלגרם, והשאלה נכנסת למחזור החזרות."""
     quiz = json.loads(live.get("quiz") or "{}")
     if not quiz.get("qid") or str(quiz["qid"]) != str(qid):
@@ -1045,13 +1045,17 @@ async def day_answer(live: dict, qid, choice, text: str) -> dict:
         right = grade >= 5
         feedback = re.sub(r"\n?\s*ציון:\s*(נכון|חלקי|שגוי)\s*$", "", feedback).strip()   # הציון מוצג בכותרת
         feedback += "\n\n(הבדיקה והפתרון הם של ניקול, לא הפתרון הרשמי.)"
+    from app import tutor_guided
+    grade, note = tutor_guided.apply_confidence(right, grade, conf)
     days = tutor.record_attempt(q["id"], grade)
+    tutor_guided.save_confidence(q["id"], conf)
     quiz.update(asked=quiz.get("asked", 0) + 1, qid=None)
     tutor._exec("UPDATE tutor_live SET quiz = ? WHERE token = ?",
                 (json.dumps(quiz), live["token"]))
     return {"right": right, "partial": grade == 3, "feedback": tutor.fix_terms(feedback, q["exam"]),
             "correct": q["correct"] if q["kind"] == "mcq" else None,
-            "back": tutor._when(days)}
+            "back": tutor._when(days), "note": note,
+            "guided": (not right) and tutor_guided.is_numeric(q)}
 
 
 async def day_op(token: str, payload: dict) -> dict:
@@ -1076,7 +1080,7 @@ async def day_op(token: str, payload: dict) -> dict:
         return day_reset(live)
     if op == "answer":
         return await day_answer(live, payload.get("id"), payload.get("choice"),
-                                str(payload.get("text") or ""))
+                                str(payload.get("text") or ""), payload.get("conf"))
     return day_state(live)
 
 
@@ -1268,6 +1272,13 @@ body.noguide #guide{opacity:0!important}
 .card .opt.ok{background:#17603f}.card .opt.bad{background:#7a2a2a}
 .card .fb{white-space:pre-wrap;font-size:.95rem;color:var(--ink)}
 .card .acts{display:flex;gap:8px;flex-wrap:wrap}
+.card .opt.sel{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc) inset}
+.card .conf{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:4px}
+.card .conf span{color:var(--dim);font-size:.88rem;flex-basis:100%}
+.card .conf button{flex:1;background:var(--s2);border:1px solid var(--line);min-height:42px}
+.card .note2{background:rgba(255,180,84,.14);border-inline-start:3px solid var(--warn);padding:8px 10px;border-radius:8px;font-size:.92rem}
+.card .gstep{background:var(--s0);border-radius:10px;padding:9px 11px;line-height:1.55;font-size:.95rem}
+.card .gstep b{display:block;margin-bottom:2px}
 .card .clock{font-size:1.6rem;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 @media (min-width:860px){main{flex-direction:row}#board{flex:1.5}#talk{flex:1}}
 @media (max-width:600px){header{flex-wrap:wrap;row-gap:6px}header b{order:9;flex-basis:100%;white-space:normal;font-size:.95rem;line-height:1.35}#pill{margin-inline-end:auto}}
@@ -1525,10 +1536,10 @@ function setState(s, label) {
                               thinking: "חושבת…", done: "השיעור הסתיים"}[s];
   $("mic").innerHTML = s === "listening" ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>סיימתי לדבר</span>' : '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg><span>דבר</span>';
   $("mic").classList.toggle("rec", s === "listening");
-  $("mic").disabled = s === "thinking" || s === "done" || mode !== "teach";
+  $("mic").disabled = s === "thinking" || s === "done" || (mode !== "teach" && mode !== "teachback");
   $("cut").disabled = mode !== "teach";
   $("send").disabled = s === "thinking" || s === "done" || mode === "quiz" || mode === "wait";
-  $("txt").placeholder = mode === "open" ? "התשובה שלך…" : "או להקליד…";
+  $("txt").placeholder = mode === "open" ? "התשובה שלך…" : mode === "guided" ? "התשובה הסופית, במספרים…" : mode === "teachback" ? "ההסבר שלך…" : "או להקליד…";
   document.body.classList.toggle("noboard", mode !== "teach" && !teachDone);   // בתרגול ובהפסקה הלוח מפנה מקום
   moveGuide();
 }
@@ -1915,7 +1926,17 @@ function showQuestion(q, head) {                    // שאלה על המסך: �
     mode = "quiz"; setState("idle", "תרגול");
     q.buttons = q.options.map((o, i) => {
       const b = add(c, "button", "opt", "אבגדהו"[i] + ". " + o);
-      b.onclick = () => answer({choice: i}); return b;
+      b.onclick = () => {                            // בוחרים תשובה, ואז כמה בטוחים בה: זה מה ששולח
+        q.buttons.forEach(x => x.classList.remove("sel")); b.classList.add("sel"); q.choice = i;
+        if (!q.confRow) {
+          q.confRow = add(c, "div", "conf"); add(q.confRow, "span", "", "כמה אתה בטוח?");
+          [["sure", "בטוח"], ["unsure", "לא בטוח"], ["guess", "מנחש"]].forEach(([v, label]) => {
+            const cb = add(q.confRow, "button", "", label);
+            cb.onclick = () => { q.confRow.querySelectorAll("button").forEach(x => x.disabled = true); answer({choice: q.choice, conf: v}); };
+          });
+        }
+      };
+      return b;
     });
   } else {
     mode = "open"; setState("idle", "שאלה פתוחה");
@@ -1942,12 +1963,88 @@ async function answer(body) {
   }
   if (j.right) guideCheer();
   const c = card(j.right ? "✅ נכון" : j.partial ? "🟡 חלקי" : "❌ לא נכון");
+  if (j.note) add(c, "div", "note2", j.note);
   if (j.feedback) add(c, "div", "fb", j.feedback);
-  add(c, "div", "hd", "🔁 השאלה תחזור " + j.back + ".");
+  add(c, "div", "hd", "השאלה תחזור " + j.back + ".");
   const acts = add(c, "div", "acts");
-  if (q.retry) { action(acts, "חזרה לשיעור", backToLesson, true); action(acts, "עוד טעות לתרגל", () => openPane("mistakes")); }
-  else { action(acts, "שאלה נוספת", nextQuestion, true); action(acts, "לשלב הבא ◀", goNext); }
+  const onward = q.retry ? backToLesson : nextQuestion;
+  if (j.guided) action(acts, "פתרון מודרך, צעד אחר צעד", () => guidedStart(q.id, onward), true);
+  if (q.retry) { action(acts, "חזרה לשיעור", backToLesson, !j.guided); action(acts, "עוד טעות לתרגל", () => openPane("mistakes")); }
+  else { action(acts, "שאלה נוספת", nextQuestion, !j.guided); action(acts, "לשלב הבא ◀", goNext); }
   setState("idle", "תרגול");
+}
+// ---- פתרון מודרך: דוגמה פתורה, ואז שתי שאלות דומות שבהן הצעדים נעלמים בהדרגה
+let guidedCtx = null;
+function stepLine(parent, k, st) {
+  const d = add(parent, "div", "gstep"); add(d, "b", "", (k + 1) + ". " + (st.title || "צעד"));
+  add(d, "div", "", st.work); return d;
+}
+async function guidedStart(qid, onward) {
+  mode = "wait"; setState("thinking", "מכינה פתרון מודרך…");
+  const j = await tool("guided", {id: qid});
+  if (j.error) { bubble("note", ERR[j.error] || "הפתרון המודרך לא הוכן. נמשיך."); setState("idle"); onward(); return; }
+  setState("idle", "פתרון מודרך");
+  const c = card("דוגמה פתורה: הפתרון של השאלה, צעד אחר צעד");
+  let k = 0;
+  const more = () => {
+    stepLine(c, k, j.steps[k]); k++;
+    if (k < j.steps.length) action(c, "הצעד הבא", () => { c.querySelectorAll("button").forEach(b => b.remove()); more(); }, true);
+    else action(c, j.twins.length ? "הבנתי, עכשיו שאלה דומה" : "הבנתי, ממשיכים", () => j.twins.length ? guidedTwin(qid, j, 0, onward) : onward(), true);
+  };
+  more();
+}
+function guidedTwin(qid, j, i, onward) {
+  const t = j.twins[i];
+  const c = card(i === 0 ? "שאלה דומה: הצעדים מוכנים, חסר רק האחרון" : "עוד שאלה דומה: הפעם רק הצעד הראשון מוכן");
+  add(c, "div", "stem", t.question);
+  t.steps.forEach((st, k) => stepLine(c, k, st));
+  add(c, "div", "hd", "השלם את הפתרון וכתוב למטה את התשובה הסופית" + (t.unit ? " (" + t.unit + ")" : "") + ".");
+  guidedCtx = {qid, j, i, onward, card: c};
+  guidedCtx.skip = action(c, "דלג", () => { guidedCtx = null; onward(); });
+  mode = "guided"; setState("idle", "פתרון מודרך");
+}
+async function guidedSubmit(value) {
+  const g = guidedCtx; if (!g) return;
+  bubble("s", value); mode = "wait"; setState("thinking", "בודקת…");
+  const r = await tool("guided_check", {id: g.qid, twin: g.i, value});
+  if (r.error) { bubble("note", r.error === "choice" ? "צריך תשובה במספרים. נסה שוב." : (ERR[r.error] || "משהו השתבש.")); mode = "guided"; setState("idle", "פתרון מודרך"); return; }
+  guidedCtx = null; if (g.skip) g.skip.remove();
+  if (r.right) guideCheer();
+  const c = card(r.right ? "✅ נכון" : "❌ לא יצא נכון. התשובה: " + r.answer + (r.unit ? " " + r.unit : ""));
+  const shown = g.j.twins[g.i].steps.length;
+  r.rest.forEach((st, k) => stepLine(c, shown + k, st));
+  const last = g.i + 1 >= g.j.twins.length;
+  action(c, last ? "חזרה לתרגול" : "עוד שאלה דומה, עם פחות עזרה", () => last ? g.onward() : guidedTwin(g.qid, g.j, g.i + 1, g.onward), true);
+  setState("idle", "פתרון מודרך");
+}
+// ---- "עכשיו תסביר אתה": רון מסביר את הנושא במילים שלו, וניקול בודקת מול החומר
+let teachBackNext = null;
+function teachBackStart(next) {
+  teachBackNext = next;
+  const c = card("עכשיו תסביר אתה");
+  add(c, "div", "stem", "הסבר את הנושא במילים שלך, כאילו אתה מלמד מישהו שלא מכיר אותו. אפשר לדבר או להקליד. שתיים-שלוש דקות מספיקות.");
+  action(c, "דלג", () => { mode = "wait"; next(); });
+  mode = "teachback"; setState("idle", "תורך להסביר");
+}
+async function teachBackSubmit(text) {
+  bubble("s", text); mode = "wait"; setState("thinking", "בודקת את ההסבר שלך…");
+  const r = await tool("teachback", {text});
+  if (r.error) { bubble("note", r.error === "choice" ? "ההסבר קצר מדי. נסה להרחיב." : (ERR[r.error] || "משהו השתבש.")); mode = "teachback"; setState("idle", "תורך להסביר"); return; }
+  if (r.score >= 80) guideCheer();
+  const c = card("ההסבר שלך: " + r.score + " מתוך 100");
+  const list = (title, arr) => { if (arr && arr.length) { add(c, "div", "hd", title); arr.forEach(x => add(c, "div", "gstep", "• " + x)); } };
+  list("מה הסברת נכון", r.right); list("מה חסר", r.missing); list("מה לא מדויק", r.wrong);
+  if (r.tip) add(c, "div", "fb", r.tip);
+  const next = teachBackNext; teachBackNext = null;
+  action(c, "ממשיכים ◀", next || (() => setState("idle")), true);
+  action(c, "לנסות להסביר שוב", () => teachBackStart(next));
+  setState("idle", "ההסבר שלך נבדק");
+}
+function deliver(text) {                             // דיבור או הקלדה: לאן זה הולך לפי המצב
+  if (mode === "teachback") return teachBackSubmit(text);
+  if (mode === "guided") return guidedSubmit(text);
+  if (mode === "open") return answer({text});
+  return sendTurn(text);
 }
 async function backToLesson() {                      // אחרי תרגול חוזר מהסרגל: חזרה למקום בשיעור
   if (DAY) { loadStep(await day("state")); return; }
@@ -2097,7 +2194,14 @@ function initSketch() {
 async function loadProgress() {
   const j = await tool("progress"), body = $("progressBody"); body.textContent = "";
   if (j.error) { body.textContent = errText(j.error); return; }
-  if (j.streak) add(body, "div", "hint", "🔥 " + j.streak + " ימי לימוד ברצף");
+  if (j.streak) add(body, "div", "hint", j.streak + " ימי לימוד ברצף");
+  const cal = j.calibration;
+  if (cal && cal.sure.n + cal.unsure.n + cal.guess.n >= 5) {   // כיול: התחושה מול המציאות
+    const d = add(body, "div", "item"); add(d, "b", "", "כמה אפשר לסמוך על התחושה שלך");
+    [["sure", "כשאתה בטוח"], ["unsure", "כשאתה לא בטוח"], ["guess", "כשאתה מנחש"]].forEach(([k, label]) => {
+      if (cal[k].n) add(d, "div", "kv").append(span(label), span("צודק ב-" + Math.round(100 * cal[k].ok / cal[k].n) + "% (" + cal[k].n + " תשובות)"));
+    });
+  }
   j.exams.forEach(e => {
     const d = add(body, "div", "item"); add(d, "b", "", e.name);
     if (e.days_left != null) add(d, "small", "", "הבחינה בעוד " + e.days_left + " ימים" + (e.estimated ? " (הערכה)" : ""));
@@ -2229,6 +2333,7 @@ async function sendTurn(text, again) {
     stopListening(); mode = "wait"; teachDone = true; setState("idle", "ההסבר הסתיים");
     const c = card("סיימנו את ההסבר");
     action(c, "לשלב הבא ◀", goNext, true);
+    action(c, "עכשיו אני אסביר", () => teachBackStart(goNext));
     action(c, "↺ להסביר שוב מההתחלה", restart); return;
   }
   if (j.done) {
@@ -2385,7 +2490,7 @@ function startRecognition(whileSpeaking) {
     rec = null;
     const said = finalText.trim();
     if (live) live.remove();
-    if (said && !barge) sendTurn(said);
+    if (said && !barge) deliver(said);
     else if (barge && state === "speaking") startRecognition(true);   // ממשיכים להקשיב עד סוף הדיבור
     else if (state === "listening") {
       // הדפדפן מפסיק להקשיב אחרי כמה שניות של שקט. מי שחושב על התשובה לא צריך ללחוץ שוב:
@@ -2413,7 +2518,7 @@ async function startRecording() {
     const form = new FormData(); form.append("t", T); form.append("audio", blob, "speech");
     try {
       const j = await (await api("lesson/stt", form, true)).json();
-      if (j.text) sendTurn(j.text); else { bubble("note", "לא שמעתי. נסה שוב."); setState("idle"); }
+      if (j.text) deliver(j.text); else { bubble("note", "לא שמעתי. נסה שוב."); setState("idle"); }
     } catch (e) { bubble("note", "התמלול נכשל. אפשר להקליד."); setState("idle"); }
   };
   recorder.start(); setState("listening");
@@ -2451,7 +2556,7 @@ $("cut").onclick = () => { stopSpeaking(); startListening(); };
 $("pause").onclick = togglePause;
 function sendTyped() {
   const v = $("txt").value.trim(); if (!v || state === "thinking" || state === "done") return;
-  if (mode === "open") { $("txt").value = ""; answer({text: v}); return; }
+  if (mode === "open" || mode === "guided" || mode === "teachback") { $("txt").value = ""; deliver(v); return; }
   if (mode !== "teach") return;
   $("txt").value = ""; sendTurn(v);
 }

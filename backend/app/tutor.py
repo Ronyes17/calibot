@@ -200,6 +200,8 @@ def init_tables() -> None:
     home_speaker.init_tables()
     from app import tutor_audit
     tutor_audit.init_tables()
+    from app import tutor_guided
+    tutor_guided.init_tables()
 
 
 def register(owner_chat_id) -> None:
