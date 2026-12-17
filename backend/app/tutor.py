@@ -1003,7 +1003,7 @@ async def transcribe_audio(raw: bytes) -> str:
 
 
 async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "upload",
-                 notify=None) -> str:
+                 notify=None, detect: bool = False) -> str:
     """
     קולט קובץ אחד (PDF / אודיו / וידאו / טקסט) ומחזיר הודעת סיכום.
     hint = כיתוב חופשי שממנו מזהים את הבחינה ואת שם היחידה.
@@ -1040,14 +1040,20 @@ async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "uploa
     if len(text.strip()) < 100:
         return "לא הצלחתי לחלץ מהקובץ מספיק טקסט."
 
+    is_exam = looks_like_exam(text)
+    if detect and not is_exam:                        # קובץ בלי כיתוב שאינו שאלון: לא מנחשים
+        return ("לא מצאתי בקובץ כותרת של שאלון בחינה. אם זה חומר לימוד, שלח אותו שוב עם "
+                "כיתוב כמו 'לימוד כלכלה'.")
     exam = resolve_exam(hint) or _exam_from_header(text) or resolve_exam(name) \
-        or _exam_from_filename(name) or await _classify_exam(title, text)
+        or await _classify_exam(title, text)
     if exam is None:
-        return ("לא זיהיתי לאיזו בחינה החומר שייך. שלח שוב עם כיתוב כמו "
-                "'לימוד כלכלה' או 'חוברת חשבונאות'.")
+        known = ", ".join(e["name"] for e in exams())
+        return ("לא זיהיתי לאיזה קורס הקובץ שייך: בכותרת שלו אין שם של קורס שמוגדר אצלי "
+                f"({known}). שלח שוב עם כיתוב כמו 'בחינת עבר בכלכלה', או הוסף קודם את הקורס.")
 
     if kind == "booklet" and (re.search(r"בחינת עבר|מבחן עבר|שאלון", f"{hint} {name}")
-                              or (not hint and EXAM_FILE.search(name))):
+                              or (not hint and is_exam and (detect or re.search(
+                                  r"exam|questionnaire|test", name, re.I)))):
         unit_id, is_new = save_unit(exam["code"], "בחינת עבר — " + title, "past_exam",
                                     text, source)
         if not is_new:
@@ -1082,23 +1088,44 @@ STUDY_WORDS = ("לימוד", "חוברת", "ללמוד", "לבחינה", "למב
                "מבחן עבר", "שאלון", "#study")
 
 
-# שמות הקבצים של שאלוני הרשות: EconomicsExamQuestionnaireWinterB26.pdf, accounting_winter25A.pdf,
-# statisticsSummerB25.pdf. קובץ כזה הוא בחינת עבר גם בלי כיתוב.
-EXAM_FILE = re.compile(r"econom|account|statisti|exam|questionnaire|שאלון|בחינ", re.I)
-FILE_EXAM = (("econom", "economics"), ("account", "accounting"), ("statisti", "finance"))
+# קובץ PDF בלי כיתוב: נכנסים לתוכו. הכותרת קובעת אם זה שאלון בחינה ולאיזה קורס הוא
+# שייך, מול רשימת הקורסים שבבסיס הנתונים, כך שקורס חדש נתמך בלי שינוי בקוד.
+HEADER_CHARS = 1500
+
+
+def looks_like_exam(text: str) -> bool:
+    """שאלון בחינה: כותרת של שאלון/בחינה, או הרבה שאלות ממוספרות עם אפשרויות."""
+    head = re.sub(r"\s+", " ", (text or "")[:HEADER_CHARS])
+    if re.search(r"שאלון|בחינ[הת]|מבחן|מועד [אב]", head):
+        return True
+    return len(re.findall(r"(?m)^\s*(?:שאלה\s*)?\d{1,2}\s*[.)]", text or "")) >= 8
+
+
+def is_bare_pdf(message: dict) -> bool:
+    f = message.get("document") or {}
+    return bool(f) and not (message.get("caption") or "") and \
+        (f.get("file_name") or "").lower().endswith(".pdf")
+
+
 _ingest_gate = asyncio.Semaphore(3)                   # העיבוד עצמו שלושה-שלושה; לשלוח אפשר את כולם יחד
 BATCH_QUIET = 25                                      # שניות שקט אחרי הקובץ האחרון, ואז סיכום אחד
 _batches: dict = {}                                   # chat_id -> {"pending", "results", "token"}
 
 
 def _exam_from_header(text: str) -> Optional[dict]:
-    """הקורס לפי הכותרת שבתוך הקובץ ('שאלון בחינה בכלכלה'): אמין יותר משם הקובץ."""
-    head = re.sub(r"\s+", " ", (text or "")[:1500])
-    m = re.search(r"(?:שאלון|בחינ[הת])[^.\n]{0,40}?ב(סטטיסטיקה|מימון|חשבונאות|כלכלה)", head)
-    if m:
-        code = {"כלכלה": "economics", "חשבונאות": "accounting"}.get(m.group(1), "finance")
-        return _one("SELECT * FROM tutor_exams WHERE code = ?", (code,))
-    return resolve_exam(head[:400])
+    """
+    הקורס לפי הכותרת שבתוך הקובץ ('שאלון בחינה בכלכלה'): השם או הכינוי של אחד
+    הקורסים שמוגדרים אצלי. קודם השורות הראשונות, שבהן הכותרת, ואז קצת הלאה.
+    """
+    raw = (text or "")[:HEADER_CHARS]
+    # קודם מה שכתוב מיד אחרי 'שאלון' / 'בחינה' / 'מבחן': שם הגוף שעורך את הבחינה,
+    # שמופיע גם הוא בראש העמוד, לא יתפרש בטעות כשם של קורס
+    for m in re.finditer(r"(?:שאלון|בחינ[הת]|מבחן)([^\n]{0,80})", raw):
+        found = resolve_exam(m.group(1))
+        if found:
+            return found
+    head = re.sub(r"\s+", " ", raw)
+    return resolve_exam(head[:300]) or resolve_exam(head)
 
 
 def batch_summary(results: list) -> str:
@@ -1147,14 +1174,6 @@ async def _batch_done(chat_id: int, name: str, msg: str, send) -> None:
     await send(chat_id, batch_summary(b["results"]))
 
 
-def _exam_from_filename(name: str) -> Optional[dict]:
-    low = (name or "").lower()
-    for key, code in FILE_EXAM:
-        if key in low:
-            return _one("SELECT * FROM tutor_exams WHERE code = ?", (code,))
-    return None
-
-
 def _study_file(message: dict) -> Optional[dict]:
     for key in ("document", "audio", "video"):
         if message.get(key):
@@ -1170,9 +1189,8 @@ def wants(message: dict) -> bool:
     caption = message.get("caption") or ""
     if any(w in caption for w in STUDY_WORDS):
         return True
-    name = f.get("file_name") or ""
-    if not caption and name.lower().endswith(".pdf") and EXAM_FILE.search(name):
-        return True                                   # שאלון של הרשות שנשלח בלי כיתוב
+    if is_bare_pdf(message):
+        return True                                   # בלי כיתוב: מה זה ולאיזה קורס נקבע מתוך הקובץ
     return bool(caption) and resolve_exam(caption) is not None
 
 
@@ -1196,18 +1214,18 @@ async def _ingest_telegram(chat_id: int, message: dict) -> None:
 
         name = f.get("file_name") or f.get("title") or "חומר"
         caption = message.get("caption") or ""
-        if not caption and name.lower().endswith(".pdf") and EXAM_FILE.search(name):
+        if is_bare_pdf(message):
             # שאלונים בלי כיתוב מגיעים בסדרות: תשובה אחת בהתחלה וסיכום אחד בסוף
             b = _batches.setdefault(chat_id, {"pending": 0, "results": [], "token": 0})
             b["pending"] += 1
             b["token"] += 1
             if b["pending"] == 1 and not b["results"]:
                 await send_telegram_message(chat_id, (
-                    "קיבלתי. אפשר לשלוח את כל השאלונים ברצף: אני קולטת אותם ברקע ואשלח סיכום "
-                    "אחד כשאסיים. זה יכול לקחת כמה דקות."))
+                    "קיבלתי. אפשר לשלוח את כל הקבצים ברצף: אני פותחת כל אחד, מזהה לפי הכותרת "
+                    "לאיזה קורס הוא שייך, ואשלח סיכום אחד כשאסיים. זה יכול לקחת כמה דקות."))
             try:
                 async with _ingest_gate:
-                    result = await ingest(raw, name)
+                    result = await ingest(raw, name, detect=True)
             except Exception as exc:
                 logger.exception("קליטת שאלון נכשלה")
                 result = f"הקליטה נכשלה: {exc}"

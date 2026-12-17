@@ -267,7 +267,7 @@ def test_exam_file_without_caption_is_taken_as_a_past_exam(monkeypatch):
     for name in ("EconomicsExamQuestionnaireWinterB26.pdf", "accounting_winter25A.pdf",
                  "statisticsSummerB25.pdf", "economy_2026.pdf", "ACCOUNTING_SUMMER26.pdf"):
         assert tutor.wants(doc(name)), name
-    assert not tutor.wants(doc("חוזה שכירות.pdf"))
+    assert tutor.wants(doc("קובץ בלי שם מיוחד.pdf"))                    # כל PDF בלי כיתוב נבדק מבפנים
     assert not tutor.wants(doc("economics.docx"))
     assert not tutor.wants(doc("accounting_winter25A.pdf", "תשמרי את זה במסמכים"))   # כיתוב אחר מנצח
 
@@ -277,9 +277,9 @@ def test_exam_file_without_caption_is_taken_as_a_past_exam(monkeypatch):
                             "options": ["א", "ב", "ג", "ד", "ה"], "correct": 0}])
     monkeypatch.setattr(tutor, "_llm", fake_llm)
     monkeypatch.setattr(tutor, "pdf_pages", lambda raw: ("טקסט של בחינה בלי שם הקורס " * 30, []))
-    msg = run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
+    msg = run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf", detect=True))
     assert "חשבונאות: נקלטה בחינת עבר, 1 שאלות" in msg
-    assert "כבר קיימת" in run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
+    assert "כבר קיימת" in run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf", detect=True))
 
 
 def test_course_comes_from_the_title_inside_the_file(monkeypatch):
@@ -289,11 +289,15 @@ def test_course_comes_from_the_title_inside_the_file(monkeypatch):
     monkeypatch.setattr(tutor, "_llm", fake_llm)
     monkeypatch.setattr(tutor, "pdf_pages", lambda raw: (
         "רשות ניירות ערך\nשאלון בחינה בסטטיסטיקה ומימון מועד א חורף 2025\n" + "שאלה על ריבית " * 40, []))
-    msg = run(tutor.ingest(b"%PDF", "accounting_misnamed.pdf"))          # שם הקובץ מטעה, הכותרת קובעת
+    msg = run(tutor.ingest(b"%PDF", "accounting_misnamed.pdf", detect=True))   # שם הקובץ מטעה, הכותרת קובעת
     assert "סטטיסטיקה ומימון: נקלטה בחינת עבר" in msg
     assert tutor._exam_from_header("שאלון הבחינה בחשבונאות - מועד קיץ")["code"] == "accounting"
     assert tutor._exam_from_header("בחינת רישוי בכלכלה")["code"] == "economics"
     assert tutor._exam_from_header("סתם טקסט בלי כותרת") is None
+    # שם הרשות בראש העמוד דומה לשם של קורס אחר: מה שכתוב אחרי 'שאלון בחינה' קובע
+    tutor._exec("UPDATE tutor_exams SET aliases = COALESCE(aliases || ',', '') || 'רשות ניירות ערך' "
+                "WHERE code = 'accounting'")
+    assert tutor._exam_from_header("רשות ניירות ערך\nשאלון בחינה בכלכלה מועד ב")["code"] == "economics"
 
 
 def test_many_exam_files_get_one_opening_reply_and_one_summary(monkeypatch):
@@ -307,7 +311,8 @@ def test_many_exam_files_get_one_opening_reply_and_one_summary(monkeypatch):
     async def download(file_id):
         return b"%PDF" + file_id.encode()
 
-    async def ingest(raw, name, hint="", source="upload", notify=None):
+    async def ingest(raw, name, hint="", source="upload", notify=None, detect=False):
+        assert detect
         await asyncio.sleep(0.01)
         if "bad" in name:
             return "לא הצלחתי לחלץ מהקובץ מספיק טקסט."
@@ -330,10 +335,33 @@ def test_many_exam_files_get_one_opening_reply_and_one_summary(monkeypatch):
         await asyncio.sleep(0.2)
     run(go())
     assert len(sent) == 2, sent                                    # פתיחה אחת וסיכום אחד, לא 9 הודעות
-    assert "אפשר לשלוח את כל השאלונים" in sent[0]
+    assert "אפשר לשלוח את כל הקבצים" in sent[0]
     summary = sent[1]
     assert "סיימתי לעבור על 9 קבצים" in summary
     assert "כלכלה: 5 בחינות, 100 שאלות" in summary
     assert "חשבונאות: 2 בחינות, 40 שאלות" in summary and "2 שאלות דולגו" in summary
     assert "1 קבצים כבר היו" in summary and "exam_bad.pdf: לא הצלחתי" in summary
     assert not tutor._batches
+
+
+def test_bare_pdf_is_judged_by_its_own_title_and_a_new_course_just_works(monkeypatch):
+    async def fake_llm(prompt, max_tokens=4000):
+        if not prompt.startswith("זה טקסט של שאלון"):
+            return "none"                                           # סיווג לפי תוכן: לא יודע
+        return json.dumps([{"number": 1, "topic": "נ", "stem": "מהי חובת הגילוי של היועץ כאשר...",
+                            "options": ["א", "ב", "ג", "ד", "ה"], "correct": 2}])
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    pages = {}
+    monkeypatch.setattr(tutor, "pdf_pages", lambda raw: (pages[raw], []))
+    body = "\n".join(f"{i}. שאלה מספר {i} על הנושא" for i in range(1, 21))
+    # קורס שלא היה קיים כשהקוד נכתב: מספיק שהוא מוגדר, והכותרת מתאימה לשמו
+    tutor._exec("INSERT INTO tutor_exams (code, name, aliases, status, position) "
+                "VALUES ('risk', 'ניהול סיכונים', 'סיכונים', 'active', 9)")
+    pages[b"1"] = "רשות שוק ההון\nשאלון בחינה בניהול סיכונים - מועד א\n" + body
+    assert "ניהול סיכונים: נקלטה בחינת עבר" in run(tutor.ingest(b"1", "scan0042.pdf", detect=True))
+    pages[b"2"] = "חוזה שכירות בלתי מוגנת\n" + "הואיל והמשכיר הוא בעל הזכויות בדירה " * 30
+    assert "לא מצאתי בקובץ כותרת של שאלון" in run(tutor.ingest(b"2", "economics.pdf", detect=True))
+    pages[b"3"] = "שאלון בחינה בקורס שעוד לא הוגדר\n" + body
+    msg = run(tutor.ingest(b"3", "x.pdf", detect=True))
+    assert "לא זיהיתי לאיזה קורס" in msg and "כלכלה" in msg
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_units WHERE kind = 'past_exam'")["n"] == 1
