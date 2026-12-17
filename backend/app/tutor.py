@@ -1040,12 +1040,14 @@ async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "uploa
     if len(text.strip()) < 100:
         return "לא הצלחתי לחלץ מהקובץ מספיק טקסט."
 
-    exam = resolve_exam(hint) or resolve_exam(name) or await _classify_exam(title, text)
+    exam = resolve_exam(hint) or resolve_exam(name) or _exam_from_filename(name) \
+        or await _classify_exam(title, text)
     if exam is None:
         return ("לא זיהיתי לאיזו בחינה החומר שייך. שלח שוב עם כיתוב כמו "
                 "'לימוד כלכלה' או 'חוברת חשבונאות'.")
 
-    if kind == "booklet" and re.search(r"בחינת עבר|מבחן עבר|שאלון", f"{hint} {name}"):
+    if kind == "booklet" and (re.search(r"בחינת עבר|מבחן עבר|שאלון", f"{hint} {name}")
+                              or (not hint and EXAM_FILE.search(name))):
         unit_id, is_new = save_unit(exam["code"], "בחינת עבר — " + title, "past_exam",
                                     text, source)
         if not is_new:
@@ -1080,6 +1082,21 @@ STUDY_WORDS = ("לימוד", "חוברת", "ללמוד", "לבחינה", "למב
                "מבחן עבר", "שאלון", "#study")
 
 
+# שמות הקבצים של שאלוני הרשות: EconomicsExamQuestionnaireWinterB26.pdf, accounting_winter25A.pdf,
+# statisticsSummerB25.pdf. קובץ כזה הוא בחינת עבר גם בלי כיתוב.
+EXAM_FILE = re.compile(r"econom|account|statisti|exam|questionnaire|שאלון|בחינ", re.I)
+FILE_EXAM = (("econom", "economics"), ("account", "accounting"), ("statisti", "finance"))
+_ingest_gate = asyncio.Semaphore(2)                   # עשרות קבצים בבת אחת נקלטים שניים-שניים
+
+
+def _exam_from_filename(name: str) -> Optional[dict]:
+    low = (name or "").lower()
+    for key, code in FILE_EXAM:
+        if key in low:
+            return _one("SELECT * FROM tutor_exams WHERE code = ?", (code,))
+    return None
+
+
 def _study_file(message: dict) -> Optional[dict]:
     for key in ("document", "audio", "video"):
         if message.get(key):
@@ -1095,6 +1112,9 @@ def wants(message: dict) -> bool:
     caption = message.get("caption") or ""
     if any(w in caption for w in STUDY_WORDS):
         return True
+    name = f.get("file_name") or ""
+    if not caption and name.lower().endswith(".pdf") and EXAM_FILE.search(name):
+        return True                                   # שאלון של הרשות שנשלח בלי כיתוב
     return bool(caption) and resolve_exam(caption) is not None
 
 
@@ -1116,9 +1136,10 @@ async def _ingest_telegram(chat_id: int, message: dict) -> None:
         async def notify(msg: str) -> None:
             await send_telegram_message(chat_id, msg)
 
-        result = await ingest(raw, f.get("file_name") or f.get("title") or "חומר",
-                              hint=message.get("caption") or "", notify=notify)
-        await send_telegram_message(chat_id, result)
+        name = f.get("file_name") or f.get("title") or "חומר"
+        async with _ingest_gate:
+            result = await ingest(raw, name, hint=message.get("caption") or "", notify=notify)
+        await send_telegram_message(chat_id, f"{name}\n{result}")
     except Exception as exc:
         logger.exception("קליטת חומר לימוד נכשלה")
         await send_telegram_message(chat_id, f"קליטת החומר נכשלה: {exc}")
