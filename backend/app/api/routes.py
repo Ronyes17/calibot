@@ -413,6 +413,13 @@ async def telegram_webhook(
         chat_id = update.callback_query["message"]["chat"]["id"]
         if not policy.is_allowed(chat_id):
             return {"status": "ok"}
+        if str(update.callback_query.get("data", "")).startswith("wk:"):
+            from app import workout
+            try:
+                await workout.handle_callback(update.callback_query)
+            except Exception:
+                logger.exception("כפתור אימון נכשל")
+            return {"status": "ok"}
         if str(update.callback_query.get("data", "")).startswith(("tq:", "ts:", "tc:", "tp:", "tx:")):
             from app import tutor
             await tutor.handle_callback(update.callback_query)
@@ -461,6 +468,15 @@ async def telegram_webhook(
     if err:
         await send_telegram_message(chat_id, err)
         return {"status": "ok"}
+
+    # --- 3ב00. צילום מסך מאפליקציית האימונים -> תוכנית האימונים ---
+    if text is None:
+        from app import workout
+        if workout.wants(update.message):
+            reply = await workout.ingest_photo(chat_id, update.message)
+            if reply:
+                await send_telegram_message(chat_id, reply)
+            return {"status": "ok"}
 
     # --- 3ב0. צילום של פתרון בכתב יד -> המורה בודק את הדרך ---
     if text is None:
@@ -522,6 +538,14 @@ async def telegram_webhook(
     quick = await _quick_command(chat_id, user_message)
     if quick is not None:
         await send_telegram_message(chat_id, quick)
+        return {"status": "ok"}
+
+    # --- 4א00. תוכנית האימונים ---
+    from app import workout
+    workout_reply = await workout.quick(chat_id, user_message)
+    if workout_reply is not None:
+        if workout_reply:
+            await send_telegram_message(chat_id, workout_reply)
         return {"status": "ok"}
 
     # --- 4א0. פקודות לימוד נפוצות, בלי המודל ---

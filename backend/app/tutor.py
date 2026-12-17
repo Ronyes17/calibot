@@ -204,6 +204,8 @@ def init_tables() -> None:
     tutor_guided.init_tables()
     from app import tutor_trial
     tutor_trial.init_tables()
+    from app import workout
+    workout.init_tables()
 
 
 def register(owner_chat_id) -> None:
