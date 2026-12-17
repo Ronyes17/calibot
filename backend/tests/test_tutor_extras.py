@@ -216,7 +216,7 @@ def test_duplicate_exam_can_be_deleted_and_partial_ones_redone(fresh, monkeypatc
     tutor.record_attempt(q["id"], 5)
 
     async def items(ex, content):
-        n = 5 if content.startswith("מבחן בכלכלה d") else 20
+        n = 18 if content.startswith("מבחן בכלכלה d") else 20           # פחות מהקיים (19): לא מחליפים
         return [{"number": i, "topic": "נ", "stem": f"שאלה חדשה {i} ארוכה מספיק",
                  "options": ["א", "ב", "ג", "ד", "ה"], "correct": 1} for i in range(1, n + 1)]
     monkeypatch.setattr(tutor, "past_exam_items", items)

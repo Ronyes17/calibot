@@ -433,7 +433,9 @@ async def _redo_one(u: dict) -> tuple[bool, str]:
         ("בלי תשובה במפתח: " + ", ".join(no_key)) if no_key else "",
         ("לא נמצאו: " + ", ".join(lost)) if lost else "") if x)
     why = f" ({why})" if why else ""
-    if len(good) == u["n"] or (len(good) < u["n"] and len(good) < REDO_MIN):
+    # מחליפים רק כשהחדש שלם יותר; פחות שאלות מתקבל רק כשבישן היו כפילויות (יותר מ-20)
+    improved = len(good) > u["n"] or (u["n"] > 20 and REDO_MIN <= len(good) <= 20)
+    if not improved:
         return False, f"• {title}: נשאר {u['n']}, החילוץ החדש נתן {len(good)}{why}"
     tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ? AND origin = 'past_exam'", (u["id"],))
     tutor.save_past_exam(exam, u["id"], items)
