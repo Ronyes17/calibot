@@ -170,3 +170,27 @@ def test_time_puts_weekly_events_in_the_calendar_and_replaces_old_ones(fresh, mo
     assert "שעות האימון: 18:30–19:30" in workout.week_text()
     assert "לא הבנתי" in run(workout.quick(1, "אימונים בין 20 ל-19"))
     assert run(workout.quick(1, "האימונים שלי")) == workout.week_text()
+
+
+def test_own_days_and_a_different_hour_on_friday(fresh, monkeypatch):
+    cal = FakeCal()
+    monkeypatch.setattr(workout, "_calendar", lambda: Service(cal))
+    assert "קודם צריך לקלוט" in run(workout.quick(1, "אימונים בימים שני, רביעי ושישי"))
+    fresh["clock"]["now"] = datetime(2026, 12, 17, 23, 0, tzinfo=tutor.TZ)            # חמישי
+    load(fresh, monkeypatch)
+    reply = run(workout.quick(1, "אימונים בימים שני, רביעי ושישי"))
+    assert "יום שני: Back, Biceps & Shoulders" in reply and "יום רביעי: Legs" in reply \
+        and "יום שישי: Chest & Triceps" in reply
+    run(workout.quick(1, "אימונים בין 19 ל-20"))
+    assert "יום שישי נקבע ל-16:00 עד 17:00" in run(workout.quick(1, "אימון שישי בין 16 ל-17"))
+    starts = {e["summary"]: e["start"]["dateTime"] for e in cal.events.values()}
+    assert starts == {"🏋️ אימון: Back, Biceps & Shoulders": "2026-12-21T19:00:00",
+                      "🏋️ אימון: Legs": "2026-12-23T19:00:00",
+                      "🏋️ אימון: Chest & Triceps": "2026-12-18T16:00:00"}
+    assert "יום שישי 16:00–17:00" in workout.week_text() and "יום חמישי: מנוחה" in workout.week_text()
+    assert "יום שני: Legs" in run(workout.quick(1, "יום שני: legs"))                    # החלפה ביד
+    assert "לא מצאתי" in run(workout.quick(1, "יום שני: יוגה"))
+    setup(monkeypatch, [SCHEDULE])
+    assert "קבעת בעצמך" in run(workout.ingest_photo(1, PHOTO))                         # צילום חדש לא דורס
+    assert workout.day_plan(3) is None
+    assert "ביקשת 2 ימים" in run(workout.quick(1, "ימי אימון שני ורביעי"))
