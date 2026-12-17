@@ -830,8 +830,9 @@ def _parts(exam_code: str) -> dict:
     """
     from app import tutor_exam
     groups = tutor_exam.lesson_groups(exam_code)
-    rows = tutor._rows("SELECT id, units, kind FROM tutor_plan_sessions WHERE exam = ? "
+    rows = tutor._rows("SELECT id, units, kind, state FROM tutor_plan_sessions WHERE exam = ? "
                        "AND state != 'missed' ORDER BY day, slot, id", (exam_code,))
+    learned = {r["unit_id"] for r in tutor._rows("SELECT unit_id FROM tutor_plan_done")}
     special = {r["id"]: ("🧪 סימולציה" if r["kind"] == "sim" else "🎯 חזרת חולשות")
                for r in rows if (r["kind"] or "learn") != "learn"}
     rows = [r for r in rows if r["id"] not in special]
@@ -839,6 +840,8 @@ def _parts(exam_code: str) -> dict:
     for r in rows:
         nums = []
         for u in json.loads(r["units"]):
+            if r["state"] in ("done", "partial") and u not in learned:
+                continue                              # מפגש שנעצר: מה שלא נלמד חזר לתור וייספר שם
             m = re.match(r"שיעור (\d+)", groups.get(u, ""))
             if m and int(m.group(1)) not in nums:
                 nums.append(int(m.group(1)))

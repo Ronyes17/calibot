@@ -667,6 +667,14 @@ def test_plan_shows_lesson_number_and_part(fresh):
     text = ts.plan_text(exam=tutor._one("SELECT * FROM tutor_exams WHERE code = 'economics'"))
     assert re.search(r"· שיעור 1 \(חלק 1/\d\) · \d+ דק'", text), text
     assert "שיעור 1 (חלק 2/2) + שיעור 2" in text
+    # מפגש שנפתח ונעצר בלי שנלמד בו דבר: היחידות שלו חזרו לתור, והוא לא מזיז את המספור
+    first = ts.next_planned()
+    tutor._exec("UPDATE tutor_plan_sessions SET state = 'partial', finished_at = 'x' WHERE id = ?",
+                (first["id"],))
+    ts.rebuild()
+    again = ts.plan_text(exam=tutor._one("SELECT * FROM tutor_exams WHERE code = 'economics'"))
+    numbers = re.findall(r"שיעור 1 \(חלק (\d)/(\d)\)", again)
+    assert numbers[0][0] == "1" and numbers[0][1] == re.search(r"חלק 1/(\d)", text).group(1), again
 
 
 @pytest.mark.real_sizes
