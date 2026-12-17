@@ -1040,8 +1040,8 @@ async def ingest(raw: bytes, filename: str, hint: str = "", source: str = "uploa
     if len(text.strip()) < 100:
         return "לא הצלחתי לחלץ מהקובץ מספיק טקסט."
 
-    exam = resolve_exam(hint) or resolve_exam(name) or _exam_from_filename(name) \
-        or await _classify_exam(title, text)
+    exam = resolve_exam(hint) or _exam_from_header(text) or resolve_exam(name) \
+        or _exam_from_filename(name) or await _classify_exam(title, text)
     if exam is None:
         return ("לא זיהיתי לאיזו בחינה החומר שייך. שלח שוב עם כיתוב כמו "
                 "'לימוד כלכלה' או 'חוברת חשבונאות'.")
@@ -1086,7 +1086,65 @@ STUDY_WORDS = ("לימוד", "חוברת", "ללמוד", "לבחינה", "למב
 # statisticsSummerB25.pdf. קובץ כזה הוא בחינת עבר גם בלי כיתוב.
 EXAM_FILE = re.compile(r"econom|account|statisti|exam|questionnaire|שאלון|בחינ", re.I)
 FILE_EXAM = (("econom", "economics"), ("account", "accounting"), ("statisti", "finance"))
-_ingest_gate = asyncio.Semaphore(2)                   # עשרות קבצים בבת אחת נקלטים שניים-שניים
+_ingest_gate = asyncio.Semaphore(3)                   # העיבוד עצמו שלושה-שלושה; לשלוח אפשר את כולם יחד
+BATCH_QUIET = 25                                      # שניות שקט אחרי הקובץ האחרון, ואז סיכום אחד
+_batches: dict = {}                                   # chat_id -> {"pending", "results", "token"}
+
+
+def _exam_from_header(text: str) -> Optional[dict]:
+    """הקורס לפי הכותרת שבתוך הקובץ ('שאלון בחינה בכלכלה'): אמין יותר משם הקובץ."""
+    head = re.sub(r"\s+", " ", (text or "")[:1500])
+    m = re.search(r"(?:שאלון|בחינ[הת])[^.\n]{0,40}?ב(סטטיסטיקה|מימון|חשבונאות|כלכלה)", head)
+    if m:
+        code = {"כלכלה": "economics", "חשבונאות": "accounting"}.get(m.group(1), "finance")
+        return _one("SELECT * FROM tutor_exams WHERE code = ?", (code,))
+    return resolve_exam(head[:400])
+
+
+def batch_summary(results: list) -> str:
+    """סיכום אחד לסדרת קבצים: כמה בחינות ושאלות נקלטו בכל קורס, ומה לא נקלט ולמה."""
+    courses, dup, failed = {}, 0, []
+    for name, msg in results:
+        m = re.search(r"📚 (.+?): נקלטה בחינת עבר, (\d+) שאלות", msg)
+        if m:
+            c = courses.setdefault(m.group(1), [0, 0, 0])
+            c[0] += 1
+            c[1] += int(m.group(2))
+            skipped = re.search(r"(\d+) שאלות דולגו", msg)
+            c[2] += int(skipped.group(1)) if skipped else 0
+        elif "כבר קיימת" in msg:
+            dup += 1
+        else:
+            failed.append(f"• {name}: {msg[:140]}")
+    lines = [f"📚 סיימתי לעבור על {len(results)} קבצים."]
+    for course, (n, q, skipped) in courses.items():
+        lines.append(f"• {course}: {n} בחינות, {q} שאלות עם תשובה רשמית"
+                     + (f" ({skipped} שאלות דולגו כי לא נמצאה להן תשובה במפתח)" if skipped else ""))
+    if dup:
+        lines.append(f"• {dup} קבצים כבר היו אצלי ולא נקלטו שוב.")
+    if failed:
+        lines += ["", f"לא נקלטו ({len(failed)}):"] + failed[:15]
+        if len(failed) > 15:
+            lines.append(f"ועוד {len(failed) - 15}.")
+    if courses:
+        lines += ["", "'בחינות עבר' מציג את המצב. הסימולציות ישתמשו בהן."]
+    return "\n".join(lines)
+
+
+async def _batch_done(chat_id: int, name: str, msg: str, send) -> None:
+    b = _batches[chat_id]
+    b["pending"] -= 1
+    b["results"].append((name, msg))
+    b["token"] += 1
+    token = b["token"]
+    if b["pending"] > 0:
+        return
+    await asyncio.sleep(BATCH_QUIET)                  # אולי עוד קבצים בדרך מטלגרם
+    b = _batches.get(chat_id)
+    if b is None or b["pending"] > 0 or b["token"] != token:
+        return
+    del _batches[chat_id]
+    await send(chat_id, batch_summary(b["results"]))
 
 
 def _exam_from_filename(name: str) -> Optional[dict]:
@@ -1137,8 +1195,26 @@ async def _ingest_telegram(chat_id: int, message: dict) -> None:
             await send_telegram_message(chat_id, msg)
 
         name = f.get("file_name") or f.get("title") or "חומר"
+        caption = message.get("caption") or ""
+        if not caption and name.lower().endswith(".pdf") and EXAM_FILE.search(name):
+            # שאלונים בלי כיתוב מגיעים בסדרות: תשובה אחת בהתחלה וסיכום אחד בסוף
+            b = _batches.setdefault(chat_id, {"pending": 0, "results": [], "token": 0})
+            b["pending"] += 1
+            b["token"] += 1
+            if b["pending"] == 1 and not b["results"]:
+                await send_telegram_message(chat_id, (
+                    "קיבלתי. אפשר לשלוח את כל השאלונים ברצף: אני קולטת אותם ברקע ואשלח סיכום "
+                    "אחד כשאסיים. זה יכול לקחת כמה דקות."))
+            try:
+                async with _ingest_gate:
+                    result = await ingest(raw, name)
+            except Exception as exc:
+                logger.exception("קליטת שאלון נכשלה")
+                result = f"הקליטה נכשלה: {exc}"
+            await _batch_done(chat_id, name, result, send_telegram_message)
+            return
         async with _ingest_gate:
-            result = await ingest(raw, name, hint=message.get("caption") or "", notify=notify)
+            result = await ingest(raw, name, hint=caption, notify=notify)
         await send_telegram_message(chat_id, f"{name}\n{result}")
     except Exception as exc:
         logger.exception("קליטת חומר לימוד נכשלה")

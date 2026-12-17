@@ -280,3 +280,60 @@ def test_exam_file_without_caption_is_taken_as_a_past_exam(monkeypatch):
     msg = run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
     assert "חשבונאות: נקלטה בחינת עבר, 1 שאלות" in msg
     assert "כבר קיימת" in run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
+
+
+def test_course_comes_from_the_title_inside_the_file(monkeypatch):
+    async def fake_llm(prompt, max_tokens=4000):
+        return json.dumps([{"number": 1, "topic": "נ", "stem": "מה יקרה לתשואה כאשר...",
+                            "options": ["א", "ב", "ג", "ד", "ה"], "correct": 1}])
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    monkeypatch.setattr(tutor, "pdf_pages", lambda raw: (
+        "רשות ניירות ערך\nשאלון בחינה בסטטיסטיקה ומימון מועד א חורף 2025\n" + "שאלה על ריבית " * 40, []))
+    msg = run(tutor.ingest(b"%PDF", "accounting_misnamed.pdf"))          # שם הקובץ מטעה, הכותרת קובעת
+    assert "סטטיסטיקה ומימון: נקלטה בחינת עבר" in msg
+    assert tutor._exam_from_header("שאלון הבחינה בחשבונאות - מועד קיץ")["code"] == "accounting"
+    assert tutor._exam_from_header("בחינת רישוי בכלכלה")["code"] == "economics"
+    assert tutor._exam_from_header("סתם טקסט בלי כותרת") is None
+
+
+def test_many_exam_files_get_one_opening_reply_and_one_summary(monkeypatch):
+    from app import features
+    import app.services.telegram as tg
+    sent = []
+
+    async def send(chat_id, text):
+        sent.append(text)
+
+    async def download(file_id):
+        return b"%PDF" + file_id.encode()
+
+    async def ingest(raw, name, hint="", source="upload", notify=None):
+        await asyncio.sleep(0.01)
+        if "bad" in name:
+            return "לא הצלחתי לחלץ מהקובץ מספיק טקסט."
+        if "dup" in name:
+            return "הבחינה הזאת כבר קיימת אצלי."
+        course = "כלכלה" if "econ" in name else "חשבונאות"
+        return f"📚 {course}: נקלטה בחינת עבר, 20 שאלות עם תשובה מהמפתח. 'סימולציה' תשתמש בה." + \
+            (" 2 שאלות דולגו כי לא מצאתי להן תשובה במפתח." if "skip" in name else "")
+    monkeypatch.setattr(tg, "send_telegram_message", send)
+    monkeypatch.setattr(features, "_tg_download", download)
+    monkeypatch.setattr(tutor, "ingest", ingest)
+    monkeypatch.setattr(tutor, "BATCH_QUIET", 0.05)
+    tutor._batches.clear()
+    names = [f"economy_{i}.pdf" for i in range(5)] + ["accounting_skip.pdf", "accounting_1.pdf",
+                                                      "exam_dup.pdf", "exam_bad.pdf"]
+
+    async def go():
+        await asyncio.gather(*[tutor._ingest_telegram(1, {"document": {"file_name": n, "file_id": n}})
+                               for n in names])
+        await asyncio.sleep(0.2)
+    run(go())
+    assert len(sent) == 2, sent                                    # פתיחה אחת וסיכום אחד, לא 9 הודעות
+    assert "אפשר לשלוח את כל השאלונים" in sent[0]
+    summary = sent[1]
+    assert "סיימתי לעבור על 9 קבצים" in summary
+    assert "כלכלה: 5 בחינות, 100 שאלות" in summary
+    assert "חשבונאות: 2 בחינות, 40 שאלות" in summary and "2 שאלות דולגו" in summary
+    assert "1 קבצים כבר היו" in summary and "exam_bad.pdf: לא הצלחתי" in summary
+    assert not tutor._batches
