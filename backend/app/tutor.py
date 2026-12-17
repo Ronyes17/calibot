@@ -788,43 +788,58 @@ def _answer_key(content: str) -> str:
     return content[-4000:]
 
 
+def _past_exam_item(item, lo: int, hi: int) -> Optional[dict]:
+    """שאלה אחת מתשובת המודל, אחרי בדיקה; None אם היא לא שמישה או מחוץ לטווח שביקשנו."""
+    try:
+        number = int(re.search(r"\d+", str(item["number"])).group(0))    # גם "שאלה 7" וגם "7."
+        stem = str(item["stem"]).strip()
+        options = [str(o).strip() for o in item["options"]]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if not lo <= number <= hi:
+        return None
+    if len(stem) < 15 or not 3 <= len(options) <= 6 or any(not o for o in options):
+        return None
+    correct = item.get("correct")
+    if not isinstance(correct, int) or isinstance(correct, bool) or not 0 <= correct < len(options):
+        correct = None
+    return {"number": number, "topic": str(item.get("topic") or "")[:80],
+            "stem": stem, "options": options, "correct": correct}
+
+
+async def _past_exam_call(exam: dict, content: str, key: str, lo: int, hi: int, tries: int) -> list:
+    for attempt in range(tries):
+        data = _parse_json(await _llm(PAST_EXAM_PROMPT.format(
+            exam=exam["name"], lo=lo, hi=hi, key=key, part=content), max_tokens=8000))
+        if isinstance(data, dict):
+            data = [data]                             # שאלה בודדת חוזרת לפעמים בלי רשימה
+        if isinstance(data, list):
+            return [x for x in (_past_exam_item(i, lo, hi) for i in data) if x]
+        if attempt < tries - 1:
+            await asyncio.sleep(PAST_EXAM_WAITS[min(attempt, len(PAST_EXAM_WAITS) - 1)])
+    return []
+
+
 async def past_exam_items(exam: dict, content: str) -> list[dict]:
     """
     השאלות של שאלון רשמי, לפי מספר שאלה. כל קריאה מבקשת חמש שאלות מתוך השאלון
     המלא, קריאה שנכשלה חוזרת, וכל מספר שאלה נשמר פעם אחת: כך שאלה לא נחתכת בין
-    קטעים, לא נספרת פעמיים ולא נעלמת בגלל תשובה קטועה של המודל.
+    קטעים, לא נספרת פעמיים ולא נעלמת בגלל תשובה קטועה של המודל. שאלה שעדיין חסרה
+    (קבוצה שלמה שנכשלה שוב ושוב, או שאלה ארוכה במיוחד) מתבקשת שוב לבדה.
     """
     content = content[:70000]
     key = _answer_key(content)
     last = 25 if re.search(r"(?<!\d)2[1-5](?!\d)", key) else 20
     found = {}
     for lo in range(1, last + 1, PAST_EXAM_GROUP):
-        hi = lo + PAST_EXAM_GROUP - 1
-        data = None
-        for attempt in range(PAST_EXAM_TRIES):
-            data = _parse_json(await _llm(PAST_EXAM_PROMPT.format(
-                exam=exam["name"], lo=lo, hi=hi, key=key, part=content), max_tokens=6000))
-            if isinstance(data, list):
-                break
-            if attempt < PAST_EXAM_TRIES - 1:
-                await asyncio.sleep(PAST_EXAM_WAITS[min(attempt, len(PAST_EXAM_WAITS) - 1)])
-        for item in data if isinstance(data, list) else []:
-            try:
-                number = int(item["number"])
-                stem = str(item["stem"]).strip()
-                options = [str(o).strip() for o in item["options"]]
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not lo <= number <= hi or number in found:
-                continue                              # שאלה מחוץ לטווח שביקשנו, או שכבר יש
-            if len(stem) < 15 or not 3 <= len(options) <= 5 or any(not o for o in options):
-                continue
-            correct = item.get("correct")
-            if not isinstance(correct, int) or isinstance(correct, bool) \
-                    or not 0 <= correct < len(options):
-                correct = None
-            found[number] = {"number": number, "topic": str(item.get("topic") or "")[:80],
-                             "stem": stem, "options": options, "correct": correct}
+        for item in await _past_exam_call(exam, content, key, lo, lo + PAST_EXAM_GROUP - 1,
+                                          PAST_EXAM_TRIES):
+            found.setdefault(item["number"], item)
+    missing = [n for n in range(1, last + 1) if n not in found]
+    if len(missing) <= 10:                            # יותר מזה: השאלון עצמו לא נקרא, אין טעם
+        for n in missing:
+            for item in await _past_exam_call(exam, content, key, n, n, 2):
+                found.setdefault(item["number"], item)
     return [found[n] for n in sorted(found)]
 
 
