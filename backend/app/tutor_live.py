@@ -323,6 +323,9 @@ def stages(visual: tuple) -> list[tuple]:
     return out or [visual]
 
 
+STAGE_SPAN = 0.4                # שלבי הבנייה של המחשה נפרשים על החלק הזה מהזמן שלה
+
+
 def spread(visuals: list, cues: list, parts: list) -> list:
     """
     [(המחשה, קטע, מקום יחסי)] לכל תמונת לוח בתור. כל המחשה מתפרקת לשלבי
@@ -351,8 +354,10 @@ def spread(visuals: list, cues: list, parts: list) -> list:
         steps = stages(visual) if len(visuals) <= 2 else [visual]
         end = starts[i + 1] if i + 1 < len(starts) else 0.9
         span = max(0.0, end - starts[i])
+        # שלבי הבנייה נדחסים לתחילת הקטע שההמחשה שייכת לו: התמונה המלאה על הלוח
+        # מוקדם, בזמן שעוד מדברים עליה, ולא רק לקראת סופו
         for k, step in enumerate(steps):
-            out.append((step, *to_cue(starts[i] + span * k / len(steps))))
+            out.append((step, *to_cue(starts[i] + span * STAGE_SPAN * k / len(steps))))
     return out[:MAX_BOARD]
 
 
@@ -368,7 +373,11 @@ def lay_out(marked: str) -> tuple[str, list, list]:
         seen = 0
         for piece in part.split(MARK)[:-1]:
             seen += len(piece)
-            cues.append((i, round(min(1.0, seen / max(1, len(bare))), 3)))
+            # סימן באמצע משפט: ההמחשה עולה בתחילת המשפט הזה, לא אחרי שנאמר
+            ends = [m.end() for m in re.finditer(r"[.!?]\s+", bare[:seen])]
+            start = ends[-1] if ends else 0
+            at = start if bare[start:seen].strip() else seen
+            cues.append((i, round(min(1.0, at / max(1, len(bare))), 3)))
         parts.append(clean)
     text = re.sub(r"[ \t]+", " ", marked.replace(MARK, "")).strip()
     text = re.sub(r" *\n *", "\n", text)
@@ -2203,6 +2212,7 @@ async function sendTurn(text, again) {
 }
 
 // ---- הקראה: קטע אחרי קטע; הבא מוכן בזמן שהנוכחי מתנגן
+const BOARD_LEAD = 1.5;                             // שניות שבהן ההמחשה מקדימה את המשפט שלה
 const audioLen = new Map();                         // כתובת -> אורך בשניות, לפי גודל הקובץ (64kbps קבוע)
 function fetchAudio(text, again) {
   return api("lesson/audio", {t: T, text}).then(r => r.blob()).then(b => {
@@ -2214,6 +2224,7 @@ async function speak(parts, cues, el) {
   setState("speaking");
   // הלוח מתחלף תוך כדי הדיבור: כל המחשה עולה כשההקראה מגיעה למקום שלה בטקסט
   const pending = (cues || []).slice();
+  pending.forEach(v => { const im = new Image(); im.src = "lesson/visual/" + encodeURIComponent(v.id) + "?t=" + encodeURIComponent(T); });   // נטענות מראש: ההחלפה מיידית
   const due = (i, frac) => {
     while (pending.length && (pending[0].part < i || (pending[0].part === i && pending[0].at <= frac + 0.02)))
       showVisual(pending.shift());
@@ -2268,7 +2279,7 @@ async function speak(parts, cues, el) {
         const dur = isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : known;
         if (!dur) return;
         const frac = Math.min(1, audioEl.currentTime / dur);
-        due(i, frac); follow(i, frac);
+        due(i, Math.min(1, frac + BOARD_LEAD / dur)); follow(i, frac);   // הלוח מקדים מעט את המילים
       };
       audioEl.ontimeupdate = tick;
       audioEl.src = url; playing = true;

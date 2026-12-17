@@ -762,3 +762,15 @@ def test_text_is_made_speakable_before_the_voice_engine():
     assert f("עקומת ההיצע זזה ימינה.") == "עקומת ההיצע זזה ימינה."      # טקסט רגיל לא משתנה
     assert "GDP" in f("ה-GDP עלה")                                      # ראשי תיבות לועזיים נשארים
     assert "audioLen" in tutor_live.PAGE and "isFinite(audioEl.duration)" in tutor_live.PAGE
+
+
+def test_board_cue_inside_a_sentence_moves_to_its_start_and_stages_come_early():
+    M = tutor_live.MARK
+    text = ("משפט ראשון על הנושא שלנו היום. עכשיו נסתכל על העקומה " + M + " שיורדת משמאל לימין. משפט שלישי.")
+    _, parts, cues = tutor_live.lay_out(text)
+    part, at = cues[0]
+    start = parts[part].index("עכשיו") / len(parts[part])
+    assert abs(at - start) < 0.03                                     # תחילת המשפט, לא אמצעו
+    _, parts, cues = tutor_live.lay_out("משפט ראשון על הנושא. " + M + "משפט שני על העקומה. משפט שלישי.")
+    assert abs(cues[0][1] - parts[0].index("משפט שני") / len(parts[0])) < 0.03   # סימן בין משפטים נשאר במקומו
+    assert tutor_live.STAGE_SPAN <= 0.5 and "BOARD_LEAD" in tutor_live.PAGE
