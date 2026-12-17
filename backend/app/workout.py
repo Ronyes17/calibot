@@ -42,7 +42,12 @@ PLAN_RE = r"^\s*(תוכנית (ה)?אימונים|האימונים שלי|אימ
 DAY_RE = r"^\s*(מה )?(ה)?אימון (של )?(היום|מחר)\s*$"
 START_RE = r"^\s*(התחל|מתחיל|להתחיל|התחילי|תתחילי)\s+(את ה)?אימון"
 STOP_RE = r"^\s*(סיים|סיימתי|עצור|עצרי|הפסק|בטל)\s+(את ה)?אימון"
-TIME_RE = (r"^\s*(?:שעת\s+(?:ה)?אימו(?:ן|נים)|(?:ה)?אימונים)\s+(?:ב-?|בין\s+|מ-?)?\s*(\d{1,2})(?::(\d{2}))?"
+HE_DAYS = {"ראשון": 6, "שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5}
+_DAY = "|".join(HE_DAYS)
+SET_DAYS_RE = rf"^\s*(?:ימי\s+(?:ה)?אימו(?:ן|נים)|(?:ה)?אימונים\s+בימים)\s*:?\s*((?:(?:ו|,|\s|יום)*(?:{_DAY}))+)\s*$"
+ASSIGN_RE = rf"^\s*(?:אימון\s+)?(?:ב)?יום\s+({_DAY})\s*:\s*(.{{2,60}})$"
+TIME_RE = (r"^\s*(?:שעת\s+(?:ה)?אימו(?:ן|נים)|(?:ה)?אימו(?:ן|נים))\s+(?:(?:ב)?(?:יום\s+)?(" + _DAY + r")\s+)?"
+           r"(?:ב-?|בין\s+|מ-?)?\s*(\d{1,2})(?::(\d{2}))?"
            r"(?:\s*(?:-|–|עד|ל-?)\s*(\d{1,2})(?::(\d{2}))?)?\s*$")
 WEIGHT_RE = r"^\s*(\d+(?:\.\d+)?)\s*(ק\"ג|קג|קילו|kg)?\s*$"
 
@@ -104,12 +109,70 @@ def day_plan(weekday: int) -> Optional[dict]:
 # ---------------------------------------------------------------- שעות ויומן
 
 def set_time(m) -> str:
-    h1, m1 = int(m.group(1)), int(m.group(2) or 0)
-    h2, m2 = (int(m.group(3)), int(m.group(4) or 0)) if m.group(3) else (h1 + 1, m1)
+    day = m.group(1)
+    h1, m1 = int(m.group(2)), int(m.group(3) or 0)
+    h2, m2 = (int(m.group(4)), int(m.group(5) or 0)) if m.group(4) else (h1 + 1, m1)
     if not (0 <= h1 <= 23 and 0 <= h2 <= 24 and m1 < 60 and m2 < 60) or (h2, m2) <= (h1, m1):
         return "לא הבנתי את השעות. למשל: אימונים בין 19:00 ל-20:00"
-    _set("time", {"start": f"{h1:02d}:{m1:02d}", "end": f"{h2:02d}:{m2:02d}"})
-    return f"האימונים נקבעו ל-{h1:02d}:{m1:02d} עד {h2:02d}:{m2:02d}."
+    slot = {"start": f"{h1:02d}:{m1:02d}", "end": f"{h2:02d}:{m2:02d}"}
+    t = _get("time") or {}
+    if day:                                           # שעה אחרת ליום אחד: "אימון שישי בין 16 ל-17"
+        t.setdefault("days", {})[str(HE_DAYS[day])] = slot
+        if "start" not in t:
+            t.update(slot)
+        _set("time", t)
+        return f"האימון של יום {day} נקבע ל-{slot['start']} עד {slot['end']}."
+    t.update(slot)
+    _set("time", t)
+    return f"האימונים נקבעו ל-{slot['start']} עד {slot['end']}."
+
+
+def day_time(weekday: int) -> Optional[dict]:
+    t = _get("time")
+    if not t:
+        return None
+    return (t.get("days") or {}).get(str(weekday)) or {"start": t["start"], "end": t["end"]}
+
+
+def _week_order(wd: int) -> int:
+    return (wd + 1) % 7                               # מראשון
+
+
+def set_days(text: str) -> str:
+    """'אימונים בימים שני, רביעי ושישי': האימונים שנקלטו עוברים לימים האלה, באותו סדר."""
+    new = sorted({HE_DAYS[d] for d in re.findall(_DAY, text)}, key=_week_order)
+    rows = sorted(tutor._rows("SELECT * FROM workout_days"), key=lambda r: _week_order(r["weekday"]))
+    if not rows:
+        return "קודם צריך לקלוט את האימונים מהאפליקציה: 'קליטת אימונים'."
+    if len(new) != len(rows):
+        return (f"באפליקציה יש {len(rows)} אימונים בשבוע ({', '.join(r['name'] for r in rows)}), "
+                f"וביקשת {len(new)} ימים. כתוב לכל יום את האימון שלו, למשל: 'יום שני: {rows[0]['name']}'.")
+    tutor._exec("DELETE FROM workout_days")
+    for wd, r in zip(new, rows):
+        tutor._exec("INSERT INTO workout_days (weekday, name, minutes) VALUES (?, ?, ?)",
+                    (wd, r["name"], r["minutes"]))
+    _set("custom_days", True)
+    return ("ימי האימון עודכנו:\n" + "\n".join(f"• יום {DAYS[wd]}: {r['name']}" for wd, r in zip(new, rows))
+            + "\n\nלהחליף אימון של יום: 'יום שני: <שם האימון>'.")
+
+
+def assign_day(day: str, name: str) -> str:
+    known = [r["name"] for r in tutor._rows("SELECT name FROM workout_plans")] + \
+            [r["name"] for r in tutor._rows("SELECT name FROM workout_days")]
+    name = name.strip()
+    if name in ("מנוחה", "יום מנוחה"):
+        tutor._exec("DELETE FROM workout_days WHERE weekday = ?", (HE_DAYS[day],))
+        _set("custom_days", True)
+        return f"יום {day}: מנוחה."
+    match = next((k for k in known if k.lower() == name.lower()), None) or \
+        next((k for k in known if name.lower() in k.lower()), None)
+    if match is None:
+        return "לא מצאתי אימון בשם הזה. האימונים שקלטתי: " + (", ".join(dict.fromkeys(known)) or "אין עדיין") + "."
+    old = tutor._one("SELECT minutes FROM workout_days WHERE name = ?", (match,))
+    tutor._exec("INSERT OR REPLACE INTO workout_days (weekday, name, minutes) VALUES (?, ?, ?)",
+                (HE_DAYS[day], match, old["minutes"] if old else None))
+    _set("custom_days", True)
+    return f"יום {day}: {match}."
 
 
 def _calendar():
@@ -137,6 +200,7 @@ def _write_calendar() -> str:
             while day.weekday() != r["weekday"]:
                 day += timedelta(days=1)
             ex = plan(r["name"])
+            t = day_time(r["weekday"])
             body = {"summary": "🏋️ אימון: " + r["name"],
                     "description": (exercises_text(ex) + "\n\n" if ex else "")
                     + "לליווי: לכתוב לניקול 'התחל אימון'.",
@@ -187,6 +251,9 @@ def _clean_workout(data: dict) -> list:
 
 
 def _save_schedule(data: dict) -> str:
+    if _get("custom_days"):                           # הימים נקבעו ביד: צילום חדש לא דורס אותם
+        return ("את ימי האימון קבעת בעצמך, ולכן הצילום לא שינה אותם. כדי לחזור לימים של "
+                "האפליקציה: 'ימי אימון לפי האפליקציה', ואז שלח את הצילום שוב.")
     seen = []
     for d in data.get("days") or []:
         if not isinstance(d, dict):
@@ -317,7 +384,9 @@ def week_text() -> str:
         lines.append(f"יום {DAYS[wd]}: {r['name']}" + (f" · {r['minutes']} דק'" if r["minutes"] else "")
                      + f" · {detail}")
     t = _get("time")
-    lines += ["", f"שעות האימון: {t['start']}–{t['end']}." if t
+    extra = "".join(f", יום {DAYS[int(wd)]} {v['start']}–{v['end']}"
+                    for wd, v in ((t or {}).get("days") or {}).items())
+    lines += ["", f"שעות האימון: {t['start']}–{t['end']}{extra}." if t
               else "שעת האימון לא נקבעה. למשל: אימונים בין 19:00 ל-20:00",
               "'אימון היום' מציג את התרגילים, 'התחל אימון' מלווה סט אחרי סט."]
     return "\n".join(lines)
@@ -427,6 +496,19 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         _open_window()
         return ("שלח עכשיו צילומי מסך מהאפליקציה, אחד אחד: קודם מסך ה-Schedule, ואחריו מסך "
                 f"התרגילים של כל אימון. החלון פתוח ל-{WINDOW_MIN} דקות.")
+    if re.match(r"^\s*ימי (ה)?אימון לפי האפליקציה\s*$", t):
+        _set("custom_days", None)
+        return "בסדר. שלח שוב את צילום מסך ה-Schedule והימים ייקבעו לפיו."
+    m = re.match(SET_DAYS_RE, t)
+    if m:
+        reply = set_days(m.group(1))
+        note = await sync_calendar() if _get("custom_days") else ""
+        return reply + ("\n" + note if note else "")
+    m = re.match(ASSIGN_RE, t)
+    if m:
+        reply = assign_day(m.group(1), m.group(2))
+        note = await sync_calendar()
+        return reply + (" " + note if note else "")
     m = re.match(TIME_RE, t)
     if m:
         reply = set_time(m)
