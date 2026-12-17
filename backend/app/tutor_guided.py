@@ -120,6 +120,9 @@ GUIDED_PROMPT = (
     "1. steps: הפתרון של השאלה עצמה ב-3 עד 6 צעדים. בכל צעד: מה עושים ולמה, והחישוב עצמו.\n"
     "2. twins: שתי שאלות חדשות מאותו סוג בדיוק, באותה דרך פתרון ובאותו מספר צעדים, עם "
     "מספרים אחרים ועגולים. לכל אחת: נוסח מלא, הצעדים, והתשובה הסופית כמספר.\n"
+    "כל שאלה תאומה חייבת לבקש בסופה מספר אחד בלבד (לא שתי תוצאות ולא 'בהתאמה'): אם השאלה "
+    "המקורית מבקשת כמה תוצאות, נסחי את התאומה כך שתשאל רק על האחרונה שבהן. הצעד האחרון "
+    "בתאומה הוא החישוב של המספר הזה.\n"
     "expr הוא ביטוי חשבוני אחד שמחשב את התשובה הסופית מהנתונים (מספרים, + - * / ** וסוגריים "
     "בלבד, בלי אחוזים ובלי מילים), כדי שאפשר יהיה לבדוק אותה.\n"
     "החזירי JSON בלבד:\n"
@@ -204,14 +207,14 @@ async def build(question_id) -> Optional[dict]:
     return body
 
 
-def _number(text: str) -> Optional[float]:
-    m = re.search(r"-?\d[\d,]*\.?\d*", (text or "").replace("٫", "."))
-    if not m:
-        return None
-    try:
-        return float(m.group(0).replace(",", ""))
-    except ValueError:
-        return None
+def _numbers(text: str) -> list:
+    out = []
+    for m in re.findall(r"(?:(?<![^\s(=])-)?\d[\d,]*\.?\d*", text or ""):
+        try:
+            out.append(float(m.replace(",", "")))
+        except ValueError:
+            pass
+    return out
 
 
 async def guided(question_id) -> dict:
@@ -233,12 +236,15 @@ async def guided_check(question_id, index, value: str) -> dict:
         twin = body["twins"][int(index)]
     except (TypeError, ValueError, IndexError, KeyError):
         return {"error": "stale"}
-    got = _number(value)
-    if got is None:
+    got = _numbers(value)
+    if not got:
         return {"error": "choice"}
     want = twin["answer"]
-    right = abs(got - want) <= max(abs(want) * TOLERANCE, 0.011) or \
-        abs(got - want * 100) <= max(abs(want * 100) * TOLERANCE, 0.011)    # 0.05 או 5 (אחוזים)
+
+    def close(x):
+        return abs(x - want) <= max(abs(want) * TOLERANCE, 0.011) or \
+            abs(x - want * 100) <= max(abs(want * 100) * TOLERANCE, 0.011)  # 0.05 או 5 (אחוזים)
+    right = close(got[-1]) if len(got) < 4 else any(close(x) for x in got)   # "2 ו-5": הקובע הוא האחרון
     shown = len(twin["steps"]) - 1 if int(index) == 0 else 1
     return {"right": right, "answer": f"{want:,.2f}".rstrip("0").rstrip("."), "unit": twin["unit"],
             "rest": twin["steps"][shown:]}

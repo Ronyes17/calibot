@@ -113,3 +113,12 @@ def test_teach_back_scores_against_the_material(fresh, monkeypatch):
     assert tutor._one("SELECT score FROM tutor_teachbacks")["score"] == 100
     _llm(monkeypatch, None)
     assert run(guided.teach_back(live, "הסבר ארוך מספיק כדי להיבדק מול החומר")) == {"error": "busy"}
+
+
+def test_guided_check_takes_the_final_number_of_a_longer_answer(fresh, monkeypatch):
+    qid = numeric_question(course(n_units=1)[0])
+    _llm(monkeypatch, {"steps": steps(3), "twins": [
+        {"question": "א", "steps": steps(3), "expr": "500 / 100", "answer": 5, "unit": "יחידות"}]})
+    assert run(guided.guided_check(qid, 0, "2 ו-5"))["right"]             # כתב גם תוצאת ביניים
+    assert not run(guided.guided_check(qid, 0, "5 ו-2"))["right"]
+    assert run(guided.guided_check(qid, 0, "5"))["right"]

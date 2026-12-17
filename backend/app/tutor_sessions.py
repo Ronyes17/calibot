@@ -1253,7 +1253,9 @@ async def _finish(chat_id: int, session: dict, complete: bool, wait_calendar: bo
         _sync_later()
     nxt = next_planned()
     lines = ["🏁 המפגש הושלם." if complete else "⏸ עצרנו כאן. מה שלא הספקנו חוזר לתור.",
-             f"למדת {minutes} דקות, {learned} יחידות."]
+             f"למדת {minutes} דקות, {learned} יחידות."
+             if minutes <= max(session["minutes"] * 3, 60)   # מפגש שנשאר פתוח שעות: השעון לא אומר כלום
+             else f"למדת {learned} יחידות."]
     if stats["n"]:
         lines.append(f"שאלות: {stats['ok'] or 0} נכונות מתוך {stats['n']}.")
     if nxt and nxt["day"] == tutor._today().isoformat():
