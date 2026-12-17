@@ -774,3 +774,22 @@ def test_board_cue_inside_a_sentence_moves_to_its_start_and_stages_come_early():
     _, parts, cues = tutor_live.lay_out("משפט ראשון על הנושא. " + M + "משפט שני על העקומה. משפט שלישי.")
     assert abs(cues[0][1] - parts[0].index("משפט שני") / len(parts[0])) < 0.03   # סימן בין משפטים נשאר במקומו
     assert tutor_live.STAGE_SPAN <= 0.5 and "BOARD_LEAD" in tutor_live.PAGE
+
+
+def test_board_is_never_empty_and_there_is_a_pause_button(fresh, monkeypatch):
+    long_text = ("כשאנחנו מדברים על שינוי על העקומה, אנחנו מתכוונים למעבר של המשק מנקודה אחת לאחרת. "
+                 "היכולות של המשק נקבעות על ידי גורמי הייצור והטכנולוגיה. "
+                 "כשהעקומה עצמה לא זזה, היכולות של המשק נשארו ללא שינוי. ") * 2
+    calls = []
+
+    async def fake_llm(prompt, max_tokens=4000):
+        calls.append(prompt)
+        return long_text + "האם זה ברור?" if len(calls) == 1 else None     # המודל לא מחזיר שום המחשה
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    token = tutor_live.create_room(1, "עקומת התמורה", "חומר", "economics").split("t=")[1]
+    got = run(tutor_live.turn(token, ""))
+    assert got["visual"] and got["visuals"][0]["part"] == 0 and got["visuals"][0]["at"] == 0.0
+    assert len(calls) == 3                                            # ההסבר, ושני ניסיונות להמחשה
+    kind, spec = tutor_live.key_points("נושא", long_text)
+    assert kind == "table" and 2 <= len(spec["rows"]) <= 4 and all(len(r[1]) <= 46 for r in spec["rows"])
+    assert 'id="pause"' in tutor_live.PAGE and "togglePause" in tutor_live.PAGE

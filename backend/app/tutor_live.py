@@ -384,6 +384,28 @@ def lay_out(marked: str) -> tuple[str, list, list]:
     return re.sub(r"\n{3,}", "\n\n", text), parts, cues
 
 
+def key_points(topic: str, text: str) -> Optional[tuple]:
+    """לוח של עיקרי הדברים מתוך ההסבר עצמו, בלי מודל: כשאין שום המחשה אחרת."""
+    from app import tutor_chart
+    limit = tutor_chart.CELL_CHARS
+    rows = []
+    for sen in re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text)):
+        sen = sen.strip().rstrip(".")
+        if len(sen) < 25 or sen.endswith("?") or sen.startswith(("שלום", "היום")):
+            continue
+        fits = [c.strip() for c in re.split(r"[,:;]\s+", sen) if 20 <= len(c.strip()) <= limit]
+        clause = max(fits, key=len) if fits else ""
+        if not clause:                                # אין פסוקית קצרה: תחילת המשפט, עד גבול מילה
+            clause = sen[:limit - 1].rsplit(" ", 1)[0] + "…"
+        rows.append([str(len(rows) + 1), clause])
+        if len(rows) == 4:
+            break
+    if len(rows) < 2:
+        return None
+    return tutor_chart.clean_visual({"type": "table", "title": topic[:60],
+                                     "columns": ["", "עיקרי הדברים"], "rows": rows})
+
+
 async def _fallback_visual(topic: str, text: str) -> Optional[tuple]:
     """התור הגיע בלי המחשה: מבקשים אחת בנפרד, כדי שהלוח לא יישאר ריק."""
     from app import tutor_chart, tutor_teach
@@ -490,7 +512,15 @@ async def turn(token: str, said: str, restart: bool = False) -> dict:
     if not text:
         return {"error": "busy"}
     if not visuals and len(text) > 300 and not done:  # הסבר בלי לוח: מבקשים המחשה אחת בנפרד
-        extra = await _fallback_visual(live["topic"], text)
+        extra = None
+        for _ in range(2):                            # ניסיון שני לפני שמוותרים על ציור
+            try:
+                extra = await _fallback_visual(live["topic"], text)
+            except Exception as exc:
+                logger.warning("המחשה משלימה נכשלה: %s", exc)
+            if extra:
+                break
+        extra = extra or key_points(live["topic"], text)   # הלוח לא נשאר ריק בשום מקרה
         if extra:
             visuals, cues = [extra], [(0, 0.0)]
     history.append({"r": "t", "x": text})
@@ -1321,7 +1351,7 @@ header button{min-height:36px}
 .card .fb{color:var(--ink);border-inline-start:3px solid var(--acc);padding-inline-start:10px}
 footer{border-top:1px solid var(--line)}
 #txt{border:1px solid var(--line)}#txt::placeholder{color:var(--dim)}
-#mic svg,#cut svg,.again svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+#mic svg,#cut svg,#pause svg,.again svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
 #mic{display:inline-flex;align-items:center;justify-content:center;gap:8px}
 #start{background:var(--bg)}
 #start .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px 24px;max-width:460px;display:flex;flex-direction:column;gap:14px;align-items:center;box-shadow:0 8px 30px rgba(0,0,0,.18)}
@@ -1457,7 +1487,8 @@ footer{border-top:1px solid var(--line)}
   <div id="talk"></div>
 </main>
 <footer>
-  <button id="cut" title="לקטוע את ניקול" aria-label="לקטוע את ניקול"><svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
+  <button id="pause" title="עצירה והמשך" aria-label="עצירה והמשך" disabled><svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
+  <button id="cut" title="לעצור ולשאול שאלה" aria-label="לעצור ולשאול שאלה"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.4A8 8 0 1 1 21 12z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><line x1="12" y1="16.5" x2="12" y2="16.51"/></svg></button>
   <button id="mic" class="main"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg><span>דבר</span></button>
   <input id="txt" placeholder="או להקליד…" autocomplete="off">
   <button id="send">שלח</button>
@@ -2270,7 +2301,8 @@ async function speak(parts, cues, el) {
     if (!url) { due(i, 1); before += parts[i].length; continue; }   // בלי קול: הכתוביות נשארות
     await new Promise(done => {
       const finish = () => { audioEl.onended = audioEl.onerror = audioEl.onpause = audioEl.ontimeupdate = null; audioLen.delete(url); URL.revokeObjectURL(url); done(); };
-      audioEl.onended = audioEl.onerror = audioEl.onpause = finish;
+      audioEl.onended = audioEl.onerror = finish; curFinish = finish;
+      audioEl.onpause = () => { if (!userPaused) finish(); };     // עצירה של רון משאירה את המקום
       // בטלפונים האורך של קובץ שמע כזה לא תמיד ידוע לנגן (Infinity), ואז המסך והלוח
       // לא התקדמו עם הדיבור: לוקחים את האורך מגודל הקובץ
       const known = audioLen.get(url) || 0;
@@ -2284,19 +2316,40 @@ async function speak(parts, cues, el) {
       audioEl.ontimeupdate = tick;
       audioEl.src = url; playing = true;
       audioEl.playbackRate = audioEl.defaultPlaybackRate || 1;
-      audioEl.onplaying = () => guideTalk(true);
+      audioEl.onplaying = () => { guideTalk(true); showPause(); };
       audioEl.play().catch(finish);
     });
-    playing = false; audioEl.onplaying = null; guideTalk(false);
+    playing = false; audioEl.onplaying = null; guideTalk(false); curFinish = null; showPause();
     if (mine !== playToken) { flush(); settle(); return; }
     due(i, 1); before += parts[i].length;
   }
   flush(); settle();
   if (mine === playToken && state === "speaking") setState("idle");
 }
+let userPaused = false, curFinish = null;
+const PAUSE_ICON = '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>', PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>';
+function showPause() {
+  const b = $("pause"); b.disabled = !(playing || userPaused);
+  b.innerHTML = userPaused ? PLAY_ICON : PAUSE_ICON; b.classList.toggle("main", userPaused);
+  b.title = userPaused ? "להמשיך מאותו מקום" : "עצירה";
+}
+function togglePause() {                             // עוצר במקום, וממשיך מאותה מילה
+  if (!userPaused) {
+    if (!playing) return;
+    userPaused = true; stopListening(); audioEl.pause(); guideTalk(false);
+    pill.className = ""; pill.textContent = "בהשהיה";
+  } else {
+    userPaused = false; pill.className = "speak"; pill.textContent = "ניקול מדברת";
+    audioEl.play().catch(() => { if (curFinish) curFinish(); });
+  }
+  showPause();
+}
 function stopSpeaking() {
+  const held = userPaused; userPaused = false;
   playToken++; guideTalk(false);
   if (playing) { try { audioEl.pause(); } catch (e) {} playing = false; }
+  if (held && curFinish) curFinish();                // היה בהשהיה: משחררים את ההקראה שחיכתה
+  showPause();
 }
 
 // ---- הקשבה: זיהוי דיבור בדפדפן, ואם אין — הקלטה שנשלחת לתמלול
@@ -2395,6 +2448,7 @@ $("mic").onclick = () => {
   stopSpeaking(); startListening();
 };
 $("cut").onclick = () => { stopSpeaking(); startListening(); };
+$("pause").onclick = togglePause;
 function sendTyped() {
   const v = $("txt").value.trim(); if (!v || state === "thinking" || state === "done") return;
   if (mode === "open") { $("txt").value = ""; answer({text: v}); return; }
