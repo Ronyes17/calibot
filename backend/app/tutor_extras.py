@@ -411,25 +411,41 @@ def delete_past_exam(text: str) -> str:
 REDO_MIN = 18                    # חילוץ חדש מחליף את הישן רק אם יצא שלם יותר, או כמעט מלא
 
 
+REDO_PARALLEL = 3                # בחינות במקביל
+REDO_REPORT = 5                  # הודעת התקדמות כל כמה בחינות
+
+
+async def _redo_one(u: dict) -> tuple[bool, str]:
+    exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (u["exam"],))
+    title = u["title"].replace("בחינת עבר — ", "")[:40]
+    try:
+        items = await tutor.past_exam_items(exam, u["content"])
+    except Exception:
+        logger.exception("חילוץ מחדש נכשל")
+        items = []
+    good = [i for i in items if i["correct"] is not None]
+    if len(good) == u["n"] or (len(good) < u["n"] and len(good) < REDO_MIN):
+        return False, f"• {title}: נשאר {u['n']} (החילוץ החדש נתן {len(good)})"
+    tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ? AND origin = 'past_exam'", (u["id"],))
+    tutor.save_past_exam(exam, u["id"], items)
+    return True, f"• {title}: {u['n']} ← {len(good)} שאלות"
+
+
 async def _redo_job(chat_id: int, units: list) -> None:
-    """חילוץ מחדש של בחינות שנקלטו חלקית או עם כפילויות, מהטקסט שכבר שמור."""
-    lines, better = [], 0
-    for u in units:
-        exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (u["exam"],))
-        title = u["title"].replace("בחינת עבר — ", "")[:40]
-        try:
-            items = await tutor.past_exam_items(exam, u["content"])
-        except Exception:
-            logger.exception("חילוץ מחדש נכשל")
-            items = []
-        good = [i for i in items if i["correct"] is not None]
-        if len(good) == u["n"] or (len(good) < u["n"] and len(good) < REDO_MIN):
-            lines.append(f"• {title}: נשאר {u['n']} (החילוץ החדש נתן {len(good)})")
-            continue
-        tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ? AND origin = 'past_exam'", (u["id"],))
-        tutor.save_past_exam(exam, u["id"], items)
-        better += 1
-        lines.append(f"• {title}: {u['n']} ← {len(good)} שאלות")
+    """חילוץ מחדש של בחינות שנקלטו חלקית, מהטקסט שכבר שמור: כמה במקביל, עם דיווח בדרך."""
+    import asyncio
+    gate, results, done = asyncio.Semaphore(REDO_PARALLEL), {}, [0]
+
+    async def run(k: int, u: dict) -> None:
+        async with gate:
+            results[k] = await _redo_one(u)
+        done[0] += 1
+        if done[0] % REDO_REPORT == 0 and done[0] < len(units):
+            await tutor._tg("sendMessage", {"chat_id": chat_id,
+                                            "text": f"חילוץ מחדש: {done[0]} מתוך {len(units)} בחינות…"})
+    await asyncio.gather(*[run(k, u) for k, u in enumerate(units)])
+    better = sum(1 for ok, _ in results.values() if ok)
+    lines = [results[k][1] for k in sorted(results)]
     await tutor._tg("sendMessage", {"chat_id": chat_id, "text": (
         f"📝 חילוץ מחדש: {better} בחינות עודכנו מתוך {len(units)}.\n" + "\n".join(lines)
         + "\n\n'בחינות עבר פירוט' מציג את המצב המלא.")[:4000]})
@@ -443,8 +459,9 @@ def redo_past_exams(chat_id: int) -> str:
     if not units:
         return "אין מה לחלץ מחדש: בכל בחינות העבר יש בדיוק 20 שאלות."
     tutor._spawn(_redo_job(chat_id, units))
-    return (f"מחלצת מחדש {len(units)} בחינות שיש בהן יותר או פחות מ-20 שאלות. זה ייקח כמה דקות, "
-            "ואשלח סיכום בסוף.")
+    minutes = max(2, round(len(units) * 1.2 / REDO_PARALLEL) + 1)
+    return (f"מחלצת מחדש {len(units)} בחינות שיש בהן יותר או פחות מ-20 שאלות. זה ייקח בערך "
+            f"{minutes} דקות; אעדכן בדרך ואשלח סיכום בסוף.")
 
 
 def move_past_exam(text: str) -> str:
