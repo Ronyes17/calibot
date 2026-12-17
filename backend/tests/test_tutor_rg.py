@@ -302,13 +302,16 @@ def test_past_exam_is_read_by_question_number_with_retries(monkeypatch):
             return None if calls.count(6) < 3 else json.dumps([q(n) for n in range(6, 11)])
         if lo == 11:
             return "לא JSON" if calls.count(11) < 2 else json.dumps([q(n, None if n == 13 else 2) for n in range(11, 16)])
-        return json.dumps([q(16), q(17), q("18"), {"number": 19, "stem": "קצר", "options": []}])
+        if lo in (19, 20):                                             # שאלה שחסרה מתבקשת לבדה
+            return json.dumps(q(19, 4)) if lo == 19 else "[]"
+        return json.dumps([q(16), q(17), q("שאלה 18"), {"number": 19, "stem": "קצר", "options": []}])
     monkeypatch.setattr(tutor, "_llm", fake_llm)
     monkeypatch.setattr(tutor, "PAST_EXAM_WAITS", (0, 0))
     exam = tutor.resolve_exam("כלכלה")
     content = "מבחן בכלכלה " + "שאלה ארוכה " * 3000 + "תשובות נכונות: 1 א 2 ב " + "שורה במפתח " * 300
     items = run(tutor.past_exam_items(exam, content))
-    assert [i["number"] for i in items] == list(range(1, 19))          # כל מספר פעם אחת; 9 מחוץ לטווח לא נכנס פעמיים
-    assert calls == [1, 6, 6, 6, 11, 11, 16]                           # קריאה שנכשלה חוזרת; אין 21-25 כשהמפתח נגמר ב-20
+    assert [i["number"] for i in items] == list(range(1, 20))          # כל מספר פעם אחת; 9 מחוץ לטווח לא נכנס פעמיים
+    # קריאה שנכשלה חוזרת; אין 21-25 כשהמפתח נגמר ב-20; 19 ו-20 שחסרו מתבקשות אחת-אחת
+    assert calls == [1, 6, 6, 6, 11, 11, 16, 19, 20]
     unit_id, _ = tutor.save_unit("economics", "בחינת עבר ב", "past_exam", content)
-    assert tutor.save_past_exam(exam, unit_id, items) == (17, 1)       # שאלה 13 בלי תשובה במפתח
+    assert tutor.save_past_exam(exam, unit_id, items) == (18, 1)       # שאלה 13 בלי תשובה במפתח
