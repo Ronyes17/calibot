@@ -236,9 +236,17 @@ def test_duplicate_exam_can_be_deleted_and_partial_ones_redone(fresh, monkeypatc
     assert "איזו בחינה" in run(tutor.quick(1, "מחקי בחינות עבר"))             # בלי מספר: לא מוחקים בניחוש
     assert count(full) == 20
     assert "נמחקה" in run(tutor.quick(1, f"מחקי בחינות עבר {worse}"))
-    reply = run(tutor.quick(1, "מחקי את כל בחינות העבר"))
-    assert "נמחקו 3 בחינות עבר" in reply and "1 נשארו" in reply
+    assert run(ex.quick(1, "את כולן")) is None                       # בלי שאלה פתוחה זה לא פקודה
+    run(tutor.quick(1, "מחקי בחינות עבר"))
+    assert "נמחקה" in run(tutor.quick(1, str(partial)))                       # תשובה במספר לשאלה
+    assert run(ex.quick(1, str(bloated))) is None                    # השאלה נענתה: מספר סתם לא מוחק
+    run(tutor.quick(1, "מחקי בחינות עבר"))
+    reply = run(tutor.quick(1, "את כולן"))
+    assert "נמחקו 2 בחינות עבר" in reply and "1 נשארו" in reply
     assert count(full) == 0 and count(answered) == 7
+    run(tutor.quick(1, "מחקי בחינות עבר"))
+    fresh["clock"]["now"] += timedelta(minutes=10)
+    assert run(ex.quick(1, "כולן")) is None                          # אחרי 5 דקות השאלה כבר לא פתוחה
 
 
 @pytest.mark.full_plan

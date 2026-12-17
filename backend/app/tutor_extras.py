@@ -392,8 +392,10 @@ def delete_past_exam(text: str) -> str:
     if not re.search(r"\d", text):
         if re.search(r"(^|\s)(את )?כל(\s|$)", text):
             return delete_all_past_exams()
-        return ("איזו בחינה? למחיקת אחת: 'מחקי בחינת עבר 755' (המספר מופיע ב'בחינות עבר פירוט'). "
-                "למחיקת כולן: 'מחקי את כל בחינות העבר'.")
+        from app import tutor_rg
+        tutor_rg.kv_set("delete_exam_asked", tutor._now().isoformat())   # התשובה הבאה היא המשך
+        return ("איזו בחינה? למחיקת אחת כתוב את המספר שלה (מופיע ב'בחינות עבר פירוט'), "
+                "למחיקת כולן כתוב 'כולן'.")
     m = re.search(r"(\d+)", text)
     unit = tutor._one("SELECT * FROM tutor_units WHERE id = ? AND kind = 'past_exam'",
                       (int(m.group(1)),)) if m else None
@@ -631,6 +633,15 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return start_listening(chat_id, tutor.resolve_exam(t))
     if re.search(r"^(בחינות עבר|מבחני עבר|שאלוני עבר) (פירוט|מפורט)$", t):
         return past_exams_detail()
+    from app import tutor_rg
+    asked = tutor_rg.kv_get("delete_exam_asked")
+    if asked:                                         # תשובה קצרה לשאלה 'איזו בחינה?'
+        tutor_rg.kv_set("delete_exam_asked", "")
+        recent = (tutor._now() - datetime.fromisoformat(asked)).total_seconds() < 300
+        if recent and re.search(r"^(את )?(כולן|כולם|הכל|הכול|כל הבחינות)$", t):
+            return delete_all_past_exams()
+        if recent and re.search(r"^(מספר |את )?#?\d+$", t):
+            return delete_past_exam(t)
     if re.search(r"^(מחקי|תמחקי|למחוק|מחק|תמחק) (את )?(כל )?(ה)?(בחינת|בחינות|מבחן|מבחני) (ה)?עבר", t):
         return delete_past_exam(t)
     if re.search(r"^(חילוץ מחדש|חלצי מחדש|לחלץ מחדש)( של| את)? ?(ה)?(בחינות|מבחני) (ה)?עבר", t):
