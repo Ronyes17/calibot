@@ -201,6 +201,40 @@ def test_past_exam_detail_flags_partial_and_misfiled_and_can_move(fresh):
     assert "לא מצאתי" in run(tutor.quick(1, "העבירי בחינת עבר 9999 לכלכלה"))
 
 
+def test_duplicate_exam_can_be_deleted_and_partial_ones_redone(fresh, monkeypatch):
+    def exam(code, title, n, content="מבחן בכלכלה "):
+        uid, _ = tutor.save_unit(code, "בחינת עבר — " + title, "past_exam", content + title + " x" * 200)
+        for i in range(n):
+            tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+                        "correct, explanation, verified, created_at) VALUES (?, ?, 'נ', 'mcq', 'past_exam', "
+                        "?, '[]', 0, '', 'official', 'x')", (code, uid, f"{title} שאלה {i}"))
+        return uid
+    full, partial, bloated, worse = exam("economics", "a", 20), exam("economics", "b", 3), \
+        exam("economics", "c", 24), exam("economics", "d", 19)
+    answered = exam("economics", "e", 7)
+    q = tutor._one("SELECT id FROM tutor_questions WHERE unit_id = ?", (answered,))
+    tutor.record_attempt(q["id"], 5)
+
+    async def items(ex, content):
+        n = 5 if content.startswith("מבחן בכלכלה d") else 20
+        return [{"number": i, "topic": "נ", "stem": f"שאלה חדשה {i} ארוכה מספיק",
+                 "options": ["א", "ב", "ג", "ד", "ה"], "correct": 1} for i in range(1, n + 1)]
+    monkeypatch.setattr(tutor, "past_exam_items", items)
+    jobs = []
+    monkeypatch.setattr(tutor, "_spawn", lambda coro: jobs.append(coro))
+    assert "מחלצת מחדש 3 בחינות" in run(tutor.quick(1, "חילוץ מחדש של בחינות העבר"))
+    run(jobs[0])
+    count = lambda uid: tutor._one("SELECT COUNT(*) AS n FROM tutor_questions WHERE unit_id = ?", (uid,))["n"]
+    assert (count(full), count(partial), count(bloated), count(worse), count(answered)) == (20, 20, 20, 19, 7)
+    summary = fresh["sent"][-1][1]["text"]
+    assert "2 בחינות עודכנו מתוך 3" in summary and "b: 3 ← 20" in summary and "d: נשאר 19" in summary
+    dup = tutor.save_unit("accounting", "בחינת עבר — a", "past_exam", "מבחן בכלכלה a" + " x" * 200)[0]
+    assert "כבר קיימת בכלכלה" in run(tutor.quick(1, f"העבירי בחינת עבר {dup} לכלכלה"))
+    assert "נמחקה" in run(tutor.quick(1, f"מחקי בחינת עבר {dup}"))
+    assert "לא מוחקת" in run(tutor.quick(1, f"מחקי בחינת עבר {answered}"))
+    assert count(answered) == 7 and tutor._one("SELECT 1 AS x FROM tutor_units WHERE id = ?", (dup,)) is None
+
+
 @pytest.mark.full_plan
 def test_weak_and_sim_sessions_run_in_telegram(fresh, monkeypatch):
     monkeypatch.setattr(ts, "WEAK_EVERY", 1)

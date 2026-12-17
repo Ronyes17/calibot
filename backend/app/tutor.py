@@ -762,46 +762,90 @@ def option_count(exam: dict) -> int:
 
 
 PAST_EXAM_PROMPT = (
-    "זה טקסט של שאלון בחינת רישוי רשמי בנושא {exam}. חלץ את השאלות האמריקאיות "
-    "שבקטע, מילה במילה. התשובה הנכונה לכל שאלה נקבעת רק לפי מפתח התשובות "
-    "שמופיע למטה (או לפי הערה מפורשת בשאלון, כמו 'התשובה הנכונה היא תמיד א'). "
-    "אם אין לשאלה תשובה במפתח — correct הוא null. אל תפתור בעצמך.\n"
-    "החזר JSON בלבד — רשימה של אובייקטים:\n"
+    "זה טקסט של שאלון בחינת רישוי רשמי בנושא {exam}. חלץ ממנו רק את שאלות מספר {lo} עד {hi} "
+    "(אם שאלה כזאת לא קיימת בשאלון, דלג עליה), מילה במילה.\n"
+    "- שאלה שנשענת על נתונים משותפים ('נתונים לשאלות 18-20') או על טבלה: כלול את הנתונים "
+    "בנוסח של כל אחת מהשאלות, וטבלה כתוב כשורות טקסט.\n"
+    "- options: כל התשובות לבחירה, לפי הסדר (א, ב, ג...), בלי האות עצמה.\n"
+    "- התשובה הנכונה נקבעת רק לפי מפתח התשובות שמופיע למטה (או לפי הערה מפורשת בשאלון). "
+    "correct הוא האינדקס שלה מ-0 (א=0, ב=1...). אם אין לשאלה תשובה במפתח, correct הוא null. "
+    "אל תפתור בעצמך.\n"
+    "החזר JSON בלבד, רשימה של אובייקטים:\n"
     '{{"number": מספר השאלה, "topic": "נושא קצר", "stem": "נוסח השאלה המלא כולל '
     'נתונים", "options": ["...", "..."], "correct": אינדקס מ-0 או null}}\n\n'
-    "מפתח התשובות / סוף השאלון:\n{key}\n\nהקטע:\n{part}"
+    "מפתח התשובות:\n{key}\n\nהשאלון:\n{part}"
 )
+PAST_EXAM_GROUP = 5              # שאלות בקריאה אחת: פלט קצר שלא נחתך באמצע
+PAST_EXAM_TRIES = 3
+PAST_EXAM_WAITS = (2, 6)
+
+
+def _answer_key(content: str) -> str:
+    """טבלת 'תשובות נכונות' שבסוף השאלון; אם אין כותרת כזאת, סוף הקובץ."""
+    i = content.rfind("תשובות נכונות")
+    if i > len(content) * 0.4:
+        return content[i:i + 6000]
+    return content[-4000:]
+
+
+async def past_exam_items(exam: dict, content: str) -> list[dict]:
+    """
+    השאלות של שאלון רשמי, לפי מספר שאלה. כל קריאה מבקשת חמש שאלות מתוך השאלון
+    המלא, קריאה שנכשלה חוזרת, וכל מספר שאלה נשמר פעם אחת: כך שאלה לא נחתכת בין
+    קטעים, לא נספרת פעמיים ולא נעלמת בגלל תשובה קטועה של המודל.
+    """
+    content = content[:70000]
+    key = _answer_key(content)
+    last = 25 if re.search(r"(?<!\d)2[1-5](?!\d)", key) else 20
+    found = {}
+    for lo in range(1, last + 1, PAST_EXAM_GROUP):
+        hi = lo + PAST_EXAM_GROUP - 1
+        data = None
+        for attempt in range(PAST_EXAM_TRIES):
+            data = _parse_json(await _llm(PAST_EXAM_PROMPT.format(
+                exam=exam["name"], lo=lo, hi=hi, key=key, part=content), max_tokens=6000))
+            if isinstance(data, list):
+                break
+            if attempt < PAST_EXAM_TRIES - 1:
+                await asyncio.sleep(PAST_EXAM_WAITS[min(attempt, len(PAST_EXAM_WAITS) - 1)])
+        for item in data if isinstance(data, list) else []:
+            try:
+                number = int(item["number"])
+                stem = str(item["stem"]).strip()
+                options = [str(o).strip() for o in item["options"]]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not lo <= number <= hi or number in found:
+                continue                              # שאלה מחוץ לטווח שביקשנו, או שכבר יש
+            if len(stem) < 15 or not 3 <= len(options) <= 5 or any(not o for o in options):
+                continue
+            correct = item.get("correct")
+            if not isinstance(correct, int) or isinstance(correct, bool) \
+                    or not 0 <= correct < len(options):
+                correct = None
+            found[number] = {"number": number, "topic": str(item.get("topic") or "")[:80],
+                             "stem": stem, "options": options, "correct": correct}
+    return [found[n] for n in sorted(found)]
+
+
+def save_past_exam(exam: dict, unit_id: int, items: list) -> tuple[int, int]:
+    saved = skipped = 0
+    for item in items:
+        if item["correct"] is None:
+            skipped += 1
+            continue
+        _exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
+              "options, correct, verified, created_at) "
+              "VALUES (?, ?, ?, 'mcq', 'past_exam', ?, ?, ?, 'official', ?)",
+              (exam["code"], unit_id, item["topic"], item["stem"],
+               json.dumps(item["options"], ensure_ascii=False), item["correct"], _now().isoformat()))
+        saved += 1
+    return saved, skipped
 
 
 async def extract_past_exam(exam: dict, unit_id: int, content: str) -> tuple[int, int]:
     """שאלות מבחינת עבר רשמית. מחזיר (נשמרו, דולגו בלי תשובה במפתח)."""
-    key = content[-2500:]
-    saved = skipped = 0
-    seen = set()
-    for part in _chunks(content, 7000):
-        data = _parse_json(await _llm(
-            PAST_EXAM_PROMPT.format(exam=exam["name"], key=key, part=part),
-            max_tokens=8000))
-        for item in data if isinstance(data, list) else []:
-            try:
-                stem = str(item["stem"]).strip()
-                options = [str(o).strip() for o in item["options"]]
-            except (KeyError, TypeError):
-                continue
-            if len(stem) < 15 or not 3 <= len(options) <= 5 or stem[:80] in seen:
-                continue
-            seen.add(stem[:80])
-            correct = item.get("correct")
-            if not isinstance(correct, int) or not 0 <= correct < len(options):
-                skipped += 1
-                continue
-            _exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, "
-                  "options, correct, verified, created_at) "
-                  "VALUES (?, ?, ?, 'mcq', 'past_exam', ?, ?, ?, 'official', ?)",
-                  (exam["code"], unit_id, str(item.get("topic") or "")[:80], stem,
-                   json.dumps(options, ensure_ascii=False), correct, _now().isoformat()))
-            saved += 1
-    return saved, skipped
+    return save_past_exam(exam, unit_id, await past_exam_items(exam, content))
 
 
 URL_DOMAINS = tuple(d.strip() for d in os.getenv(
@@ -1114,18 +1158,24 @@ _batches: dict = {}                                   # chat_id -> {"pending", "
 
 def _exam_from_header(text: str) -> Optional[dict]:
     """
-    הקורס לפי הכותרת שבתוך הקובץ ('שאלון בחינה בכלכלה'): השם או הכינוי של אחד
-    הקורסים שמוגדרים אצלי. קודם השורות הראשונות, שבהן הכותרת, ואז קצת הלאה.
+    הקורס לפי הכותרת שבתוך הקובץ ('מבחן בחשבונאות'), מול השמות והכינויים של
+    הקורסים שמוגדרים אצלי. הכותרת באה ראשונה, ולכן קובע השם שמופיע הכי מוקדם:
+    בשאלון בחשבונאות ההוראות שבהמשך העמוד מזכירות לפעמים בטעות קורס אחר.
     """
-    raw = (text or "")[:HEADER_CHARS]
-    # קודם מה שכתוב מיד אחרי 'שאלון' / 'בחינה' / 'מבחן': שם הגוף שעורך את הבחינה,
-    # שמופיע גם הוא בראש העמוד, לא יתפרש בטעות כשם של קורס
-    for m in re.finditer(r"(?:שאלון|בחינ[הת]|מבחן)([^\n]{0,80})", raw):
-        found = resolve_exam(m.group(1))
-        if found:
-            return found
-    head = re.sub(r"\s+", " ", raw)
-    return resolve_exam(head[:300]) or resolve_exam(head)
+    head = re.sub(r"\s+", " ", (text or "")[:HEADER_CHARS]).lower().replace("’", "'")
+    best, rank, size = None, (2, len(head)), 0
+    for e in exams():
+        for n in [e["name"]] + (e["aliases"] or "").split(","):
+            n = n.strip().lower()
+            for m in re.finditer(re.escape(n), head) if n else []:
+                # שם שבא מיד אחרי 'מבחן' / 'בחינה' / 'שאלון' הוא כותרת; שם אחר בראש העמוד
+                # (למשל של הגוף שעורך את הבחינה) נחשב רק אם אין כותרת כזאת
+                titled = re.search(r"(?:שאלון|בחינ[הת]|מבחן)\W{0,3}(?:ה)?(?:ב|של |בנושא )?\W{0,2}$",
+                                   head[max(0, m.start() - 16):m.start()])
+                r = (0 if titled else 1, m.start())
+                if r < rank or (r == rank and len(n) > size):
+                    best, rank, size = e, r, len(n)
+    return best
 
 
 def batch_summary(results: list) -> str:

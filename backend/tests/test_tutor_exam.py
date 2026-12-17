@@ -298,6 +298,9 @@ def test_course_comes_from_the_title_inside_the_file(monkeypatch):
     tutor._exec("UPDATE tutor_exams SET aliases = COALESCE(aliases || ',', '') || 'רשות ניירות ערך' "
                 "WHERE code = 'accounting'")
     assert tutor._exam_from_header("רשות ניירות ערך\nשאלון בחינה בכלכלה מועד ב")["code"] == "economics"
+    # כך נראה שאלון אמיתי של הרשות: הכותרת היא חשבונאות, וההוראות מזכירות בטעות כלכלה
+    real = "גירסה 01\nמבחן\nבחשבונאות\nמועד 02/2024\nהמבחן בכלכלה נערך לפי חוק הסדרת העיסוק"
+    assert tutor._exam_from_header(real)["code"] == "accounting"
 
 
 def test_many_exam_files_get_one_opening_reply_and_one_summary(monkeypatch):
