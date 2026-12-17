@@ -546,6 +546,8 @@ async def telegram_webhook(
     workout_reply = await workout.quick(chat_id, user_message)
     if workout_reply is not None:
         if workout_reply:
+            from app import tutor_router
+            tutor_router.remember(chat_id, workout_reply)
             await send_telegram_message(chat_id, workout_reply)
         return {"status": "ok"}
 
@@ -554,7 +556,8 @@ async def telegram_webhook(
     if study_reply is not None:
         db.add_message(chat_id, "user", user_message)
         if study_reply:
-            from app import features as _features
+            from app import features as _features, tutor_router
+            tutor_router.remember(chat_id, study_reply)
             await _features.send_long(chat_id, study_reply)
         return {"status": "ok"}
 
@@ -564,6 +567,20 @@ async def telegram_webhook(
 
     # --- 5. אישור בטקסט ---
     if await confirm.try_text_confirmation(chat_id, user_message):
+        return {"status": "ok"}
+
+    # --- 5א. ניסוח חופשי של פקודת לימודים או אימונים, או תשובה קצרה לשאלה של ניקול ---
+    from app import tutor_router
+    try:
+        routed = await tutor_router.route(chat_id, user_message)
+    except Exception:
+        logger.exception("ניתוב ניסוח חופשי נכשל")
+        routed = None
+    if routed is not None:
+        db.add_message(chat_id, "user", user_message)
+        if routed:
+            from app import features as _features
+            await _features.send_long(chat_id, routed)
         return {"status": "ok"}
 
     # --- 6. הסוכן ---
