@@ -202,6 +202,8 @@ def init_tables() -> None:
     tutor_audit.init_tables()
     from app import tutor_guided
     tutor_guided.init_tables()
+    from app import tutor_trial
+    tutor_trial.init_tables()
 
 
 def register(owner_chat_id) -> None:
@@ -1294,6 +1296,10 @@ async def _handle_callback(callback: dict) -> None:
         from app import tutor_exam
         await tutor_exam.handle_callback(callback)
         return
+    if str(callback.get("data", "")).startswith("tx:"):
+        from app import tutor_trial
+        await tutor_trial.handle_callback(callback)
+        return
     if str(callback.get("data", "")).startswith("tp:"):
         from app import tutor_sessions
         await tutor_sessions.handle_callback(callback)
@@ -1782,6 +1788,10 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
     ordered = await tutor_order.quick(chat_id, t)
     if ordered is not None:
         return ordered
+    from app import tutor_trial                       # ניסוי: ניקול מול שיעור מוקלט
+    trial = await tutor_trial.quick(chat_id, t)
+    if trial is not None:
+        return trial
     from app import tutor_audit                       # ביקורת נכונות של השאלות
     audited = await tutor_audit.quick(chat_id, t)
     if audited is not None:
