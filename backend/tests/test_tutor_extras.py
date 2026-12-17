@@ -233,6 +233,12 @@ def test_duplicate_exam_can_be_deleted_and_partial_ones_redone(fresh, monkeypatc
     assert "נמחקה" in run(tutor.quick(1, f"מחקי בחינת עבר {dup}"))
     assert "לא מוחקת" in run(tutor.quick(1, f"מחקי בחינת עבר {answered}"))
     assert count(answered) == 7 and tutor._one("SELECT 1 AS x FROM tutor_units WHERE id = ?", (dup,)) is None
+    assert "איזו בחינה" in run(tutor.quick(1, "מחקי בחינות עבר"))             # בלי מספר: לא מוחקים בניחוש
+    assert count(full) == 20
+    assert "נמחקה" in run(tutor.quick(1, f"מחקי בחינות עבר {worse}"))
+    reply = run(tutor.quick(1, "מחקי את כל בחינות העבר"))
+    assert "נמחקו 3 בחינות עבר" in reply and "1 נשארו" in reply
+    assert count(full) == 0 and count(answered) == 7
 
 
 @pytest.mark.full_plan

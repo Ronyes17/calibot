@@ -371,7 +371,29 @@ def _has_attempts(unit_id: int) -> bool:
                       "ON q.id = a.question_id WHERE q.unit_id = ? LIMIT 1", (unit_id,)) is not None
 
 
+def delete_all_past_exams() -> str:
+    """מוחק את כל בחינות העבר שעוד לא נענו מהן שאלות, כדי לקלוט אותן מחדש נקי."""
+    units = tutor._rows("SELECT id FROM tutor_units WHERE kind = 'past_exam'")
+    kept = 0
+    for u in units:
+        if _has_attempts(u["id"]):
+            kept += 1
+            continue
+        tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ?", (u["id"],))
+        tutor._exec("DELETE FROM tutor_units WHERE id = ?", (u["id"],))
+    if not units:
+        return "אין בחינות עבר למחוק."
+    return (f"נמחקו {len(units) - kept} בחינות עבר והשאלות שלהן."
+            + (f" {kept} נשארו, כי כבר ענית על שאלות מהן." if kept else "")
+            + " אפשר לשלוח את הקבצים מחדש.")
+
+
 def delete_past_exam(text: str) -> str:
+    if not re.search(r"\d", text):
+        if re.search(r"(^|\s)(את )?כל(\s|$)", text):
+            return delete_all_past_exams()
+        return ("איזו בחינה? למחיקת אחת: 'מחקי בחינת עבר 755' (המספר מופיע ב'בחינות עבר פירוט'). "
+                "למחיקת כולן: 'מחקי את כל בחינות העבר'.")
     m = re.search(r"(\d+)", text)
     unit = tutor._one("SELECT * FROM tutor_units WHERE id = ? AND kind = 'past_exam'",
                       (int(m.group(1)),)) if m else None
@@ -609,7 +631,7 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return start_listening(chat_id, tutor.resolve_exam(t))
     if re.search(r"^(בחינות עבר|מבחני עבר|שאלוני עבר) (פירוט|מפורט)$", t):
         return past_exams_detail()
-    if re.search(r"^(מחקי|תמחקי|למחוק) (את )?(בחינת|מבחן) (ה)?עבר", t):
+    if re.search(r"^(מחקי|תמחקי|למחוק|מחק|תמחק) (את )?(כל )?(ה)?(בחינת|בחינות|מבחן|מבחני) (ה)?עבר", t):
         return delete_past_exam(t)
     if re.search(r"^(חילוץ מחדש|חלצי מחדש|לחלץ מחדש)( של| את)? ?(ה)?(בחינות|מבחני) (ה)?עבר", t):
         return redo_past_exams(chat_id)
