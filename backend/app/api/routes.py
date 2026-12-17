@@ -449,7 +449,8 @@ async def telegram_webhook(
     from app import tutor
     if tutor.wants(update.message):
         tutor.start_ingest_job(chat_id, update.message)
-        await send_telegram_message(chat_id, "📚 קיבלתי. קולטת את החומר ברקע…")
+        if not tutor.is_bare_pdf(update.message):     # סדרת קבצים בלי כיתוב: תשובה אחת, מהמורה
+            await send_telegram_message(chat_id, "📚 קיבלתי. קולטת את החומר ברקע…")
         return {"status": "ok"}
 
     # --- 3א. הקלטה ארוכה / קובץ אודיו: תמלול וסיכום ברקע ---
