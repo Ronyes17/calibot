@@ -21,6 +21,36 @@ CHEST = {"type": "workout", "title": None, "exercises": [
 PHOTO = {"photo": [{"file_id": "f"}], "caption": "אימון"}
 
 
+class FakeCal:
+    def __init__(self):
+        self.events, self.n, self._op = {}, 0, None
+
+    def events_(self):
+        return self
+
+    def insert(self, calendarId, body):
+        self._op = ("insert", body); return self
+
+    def delete(self, calendarId, eventId):
+        self._op = ("delete", eventId); return self
+
+    def execute(self):
+        op, arg = self._op
+        if op == "insert":
+            self.n += 1
+            self.events[f"e{self.n}"] = arg
+            return {"id": f"e{self.n}"}
+        self.events.pop(arg)
+
+
+class Service:
+    def __init__(self, cal):
+        self.cal = cal
+
+    def events(self):
+        return self.cal
+
+
 def setup(monkeypatch, replies):
     queue = list(replies)
 
@@ -121,3 +151,22 @@ def test_rest_day_stale_run_and_unrelated_text(fresh, monkeypatch):
     assert run(workout.quick(1, "55")) is None                                         # אימון שנשכח פתוח
     assert run(workout.quick(1, "מה שלומך")) is None
     assert run(workout.quick(1, "סיימתי אימון")) == "אין אימון פתוח."
+
+
+def test_time_puts_weekly_events_in_the_calendar_and_replaces_old_ones(fresh, monkeypatch):
+    cal = FakeCal()
+    monkeypatch.setattr(workout, "_calendar", lambda: Service(cal))
+    assert "אחרי שאקלוט" in run(workout.quick(1, "אימונים בין 19 ל-20"))
+    assert not cal.events
+    fresh["clock"]["now"] = datetime(2026, 12, 18, 10, 0, tzinfo=tutor.TZ)            # שישי
+    load(fresh, monkeypatch)
+    assert len(cal.events) == 3
+    chest = next(e for e in cal.events.values() if "Chest" in e["summary"])
+    assert chest["start"]["dateTime"] == "2026-12-24T19:00:00" and chest["end"]["dateTime"] == "2026-12-24T20:00:00"
+    assert chest["recurrence"] == ["RRULE:FREQ=WEEKLY"] and "Bench Press: 3 × 12" in chest["description"]
+    reply = run(workout.quick(1, "שעת אימון 18:30"))
+    assert "18:30 עד 19:30" in reply and "3 אימונים שבועיים" in reply
+    assert len(cal.events) == 3 and all(e["start"]["dateTime"].endswith("T18:30:00") for e in cal.events.values())
+    assert "שעות האימון: 18:30–19:30" in workout.week_text()
+    assert "לא הבנתי" in run(workout.quick(1, "אימונים בין 20 ל-19"))
+    assert run(workout.quick(1, "האימונים שלי")) == workout.week_text()

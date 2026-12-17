@@ -42,6 +42,8 @@ PLAN_RE = r"^\s*(תוכנית (ה)?אימונים|האימונים שלי|אימ
 DAY_RE = r"^\s*(מה )?(ה)?אימון (של )?(היום|מחר)\s*$"
 START_RE = r"^\s*(התחל|מתחיל|להתחיל|התחילי|תתחילי)\s+(את ה)?אימון"
 STOP_RE = r"^\s*(סיים|סיימתי|עצור|עצרי|הפסק|בטל)\s+(את ה)?אימון"
+TIME_RE = (r"^\s*(?:שעת\s+(?:ה)?אימונ?ים?|(?:ה)?אימונים)\s+(?:ב-?|בין\s+|מ-?)?\s*(\d{1,2})(?::(\d{2}))?"
+           r"(?:\s*(?:-|–|עד|ל-?)\s*(\d{1,2})(?::(\d{2}))?)?\s*$")
 WEIGHT_RE = r"^\s*(\d+(?:\.\d+)?)\s*(ק\"ג|קג|קילו|kg)?\s*$"
 
 READ_PROMPT = (
@@ -97,6 +99,62 @@ def plan(name: str) -> Optional[list]:
 
 def day_plan(weekday: int) -> Optional[dict]:
     return tutor._one("SELECT * FROM workout_days WHERE weekday = ?", (weekday,))
+
+
+# ---------------------------------------------------------------- שעות ויומן
+
+def set_time(m) -> str:
+    h1, m1 = int(m.group(1)), int(m.group(2) or 0)
+    h2, m2 = (int(m.group(3)), int(m.group(4) or 0)) if m.group(3) else (h1 + 1, m1)
+    if not (0 <= h1 <= 23 and 0 <= h2 <= 24 and m1 < 60 and m2 < 60) or (h2, m2) <= (h1, m1):
+        return "לא הבנתי את השעות. למשל: אימונים בין 19:00 ל-20:00"
+    _set("time", {"start": f"{h1:02d}:{m1:02d}", "end": f"{h2:02d}:{m2:02d}"})
+    return f"האימונים נקבעו ל-{h1:02d}:{m1:02d} עד {h2:02d}:{m2:02d}."
+
+
+def _calendar():
+    from app import executors
+    return executors._service()
+
+
+def _write_calendar() -> str:
+    """אירוע שבועי חוזר לכל יום אימון, עם תזכורת רבע שעה לפני. מחליף את הקודמים."""
+    t = _get("time")
+    rows = tutor._rows("SELECT * FROM workout_days ORDER BY weekday")
+    if not t or not rows:
+        return ""
+    try:
+        service = _calendar()
+        for event_id in _get("events") or []:
+            try:
+                service.events().delete(calendarId="primary", eventId=event_id).execute()
+            except Exception:
+                pass                                  # כבר נמחק ביד
+        _set("events", [])                            # גם אם הכתיבה תיכשל באמצע, הישנים לא יימחקו שוב
+        ids = []
+        for r in rows:
+            day = tutor._today()
+            while day.weekday() != r["weekday"]:
+                day += timedelta(days=1)
+            ex = plan(r["name"])
+            body = {"summary": "🏋️ אימון: " + r["name"],
+                    "description": (exercises_text(ex) + "\n\n" if ex else "")
+                    + "לליווי: לכתוב לניקול 'התחל אימון'.",
+                    "start": {"dateTime": f"{day.isoformat()}T{t['start']}:00", "timeZone": "Asia/Jerusalem"},
+                    "end": {"dateTime": f"{day.isoformat()}T{t['end']}:00", "timeZone": "Asia/Jerusalem"},
+                    "recurrence": ["RRULE:FREQ=WEEKLY"],
+                    "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 15}]}}
+            ids.append(service.events().insert(calendarId="primary", body=body).execute()["id"])
+            _set("events", ids)
+    except Exception as exc:
+        logger.warning("כתיבת האימונים ליומן נכשלה: %s", exc)
+        return "לא הצלחתי לכתוב את האימונים ליומן. 'סנכרון אימונים' מנסה שוב."
+    return f"{len(ids)} אימונים שבועיים נכתבו ליומן, עם תזכורת רבע שעה לפני."
+
+
+async def sync_calendar() -> str:
+    import asyncio
+    return await asyncio.to_thread(_write_calendar)
 
 
 # ---------------------------------------------------------------- קליטה מצילומים
@@ -193,7 +251,9 @@ async def ingest_photo(chat_id: int, message: dict) -> str:
         return ("לא זיהיתי בצילום לוח אימונים או רשימת תרגילים. צריך צילום של מסך ה-Schedule "
                 "או של מסך האימון עם רשימת התרגילים.")
     if data["type"] == "schedule":
-        return _save_schedule(data)
+        text = _save_schedule(data)
+        note = await sync_calendar()
+        return text + ("\n\n" + note if note else "")
     exercises = _clean_workout(data)
     if not exercises:
         return "לא הצלחתי לקרוא תרגילים מהצילום. נסה לצלם שוב, כשכל הרשימה נראית."
@@ -256,7 +316,10 @@ def week_text() -> str:
         detail = f"{len(ex)} תרגילים, {sum(e['sets'] for e in ex)} סטים" if ex else "התרגילים עוד לא נקלטו"
         lines.append(f"יום {DAYS[wd]}: {r['name']}" + (f" · {r['minutes']} דק'" if r["minutes"] else "")
                      + f" · {detail}")
-    lines += ["", "'אימון היום' מציג את התרגילים, 'התחל אימון' מלווה סט אחרי סט."]
+    t = _get("time")
+    lines += ["", f"שעות האימון: {t['start']}–{t['end']}." if t
+              else "שעת האימון לא נקבעה. למשל: אימונים בין 19:00 ל-20:00",
+              "'אימון היום' מציג את התרגילים, 'התחל אימון' מלווה סט אחרי סט."]
     return "\n".join(lines)
 
 
@@ -364,6 +427,15 @@ async def quick(chat_id: int, text: str) -> Optional[str]:
         _open_window()
         return ("שלח עכשיו צילומי מסך מהאפליקציה, אחד אחד: קודם מסך ה-Schedule, ואחריו מסך "
                 f"התרגילים של כל אימון. החלון פתוח ל-{WINDOW_MIN} דקות.")
+    m = re.match(TIME_RE, t)
+    if m:
+        reply = set_time(m)
+        note = await sync_calendar() if _get("time") else ""
+        if not note and _get("time") and not tutor._one("SELECT 1 AS x FROM workout_days LIMIT 1"):
+            note = "הם ייכנסו ליומן אחרי שאקלוט את לוח האימונים ('קליטת אימונים')."
+        return reply + (" " + note if note else "")
+    if re.match(r"^\s*סנכרון (ה)?אימונים\s*$", t):
+        return await sync_calendar() or "אין מה לסנכרן: חסרים לוח אימונים או שעת אימון."
     if re.search(PLAN_RE, t):
         return week_text()
     m = re.search(DAY_RE, t)
@@ -407,6 +479,7 @@ async def handle_callback(callback: dict) -> None:
         await tutor._tg("editMessageReplyMarkup", clear)
         await tutor._tg("sendMessage", {"chat_id": chat_id,
                                         "text": _store_plan(names[int(parts[2])], exercises)})
+        await sync_calendar()                         # התרגילים נכנסים לתיאור האירוע
         return
     run = _get("run")
     if verb in ("d", "s") and run and len(parts) == 4 and \
