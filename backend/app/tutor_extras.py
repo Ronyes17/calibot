@@ -326,9 +326,56 @@ def past_exams_text() -> str:
         lines.append(f"• {exam['name']}: {len(units)} נקלטו"
                      + (f", {fresh} עוד לא שימשו לסימולציה" if units else ""))
     lines.append("")
-    lines.append("להוספה: שלח לי קישור לקובץ PDF של שאלון מאתר isa.gov.il, או את הקובץ עצמו עם "
-                 "הכיתוב 'בחינת עבר בכלכלה'. סימולציה משתמשת קודם בבחינת עבר שעוד לא פתרת.")
+    lines.append("להוספה: שלח לי את קובצי ה-PDF של השאלונים, או קישור אליהם באתר isa.gov.il. "
+                 "סימולציה משתמשת קודם בבחינת עבר שעוד לא פתרת. 'בחינות עבר פירוט' מציג כל "
+                 "בחינה וכמה שאלות נקלטו ממנה.")
     return "\n".join(lines)
+
+
+FEW_QUESTIONS = 18               # בבחינת יסוד יש 20 שאלות; פחות מזה כנראה חילוץ חלקי
+
+
+def past_exams_detail() -> str:
+    """כל בחינה שנקלטה, כמה שאלות יש ממנה, ומה נראה חשוד: חילוץ חלקי או קורס לא נכון."""
+    lines, flagged = ["📝 בחינות העבר שנקלטו:"], 0
+    for exam in tutor.exams():
+        units = tutor._rows(
+            "SELECT u.id, u.title, u.content, (SELECT COUNT(*) FROM tutor_questions q "
+            "WHERE q.unit_id = u.id AND q.origin = 'past_exam') AS n FROM tutor_units u "
+            "WHERE u.exam = ? AND u.kind = 'past_exam' ORDER BY u.title", (exam["code"],))
+        if not units:
+            continue
+        total = sum(u["n"] for u in units)
+        lines += ["", f"{exam['name']}: {len(units)} בחינות, {total} שאלות"]
+        for u in units:
+            notes = []
+            if u["n"] < FEW_QUESTIONS:
+                notes.append("מעט שאלות")
+            other = tutor._exam_from_header(u["content"])
+            if other and other["code"] != exam["code"]:
+                notes.append(f"לפי הכותרת שייך ל{other['name']}")
+            flagged += bool(notes)
+            title = u["title"].replace("בחינת עבר — ", "")[:40]
+            lines.append(f"• #{u['id']} {title}: {u['n']} שאלות" + (" ⚠️ " + ", ".join(notes) if notes else ""))
+    if len(lines) == 1:
+        return "עוד לא נקלטו בחינות עבר."
+    lines += ["", f"{flagged} בחינות מסומנות ב-⚠️." if flagged else "לא מצאתי משהו חשוד.",
+              "להעביר בחינה לקורס אחר: 'העבירי בחינת עבר 123 לכלכלה'."]
+    return "\n".join(lines)
+
+
+def move_past_exam(text: str) -> str:
+    m = re.search(r"(\d+)", text)
+    exam = tutor.resolve_exam(re.sub(r"\d+", " ", text))
+    unit = tutor._one("SELECT * FROM tutor_units WHERE id = ? AND kind = 'past_exam'",
+                      (int(m.group(1)),)) if m else None
+    if unit is None or exam is None:
+        return "לא מצאתי. הניסוח: 'העבירי בחינת עבר 123 לכלכלה' (המספר מופיע ב'בחינות עבר פירוט')."
+    if unit["exam"] == exam["code"]:
+        return f"הבחינה הזאת כבר ב{exam['name']}."
+    tutor._exec("UPDATE tutor_units SET exam = ? WHERE id = ?", (exam["code"], unit["id"]))
+    tutor._exec("UPDATE tutor_questions SET exam = ? WHERE unit_id = ?", (exam["code"], unit["id"]))
+    return f"הועבר: {unit['title']} שייכת עכשיו ל{exam['name']}."
 
 
 # ================================================================ התאמה לקצב הלמידה
@@ -497,6 +544,10 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return await sheet_request(t)
     if re.search(LISTEN_RE, t):
         return start_listening(chat_id, tutor.resolve_exam(t))
+    if re.search(r"^(בחינות עבר|מבחני עבר|שאלוני עבר) (פירוט|מפורט)$", t):
+        return past_exams_detail()
+    if re.search(r"^(העבירי|תעבירי|להעביר) (את )?(בחינת|מבחן) (ה)?עבר", t):
+        return move_past_exam(t)
     if re.search(PAST_RE, t):
         return past_exams_text()
     if re.search(PACE_RE, t):

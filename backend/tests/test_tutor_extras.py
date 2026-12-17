@@ -176,6 +176,31 @@ def test_past_exams_status(fresh):
     assert "כלכלה: 0 נקלטו" in text and "isa.gov.il" in text
 
 
+def test_past_exam_detail_flags_partial_and_misfiled_and_can_move(fresh):
+    def exam(code, title, content, n):
+        uid, _ = tutor.save_unit(code, "בחינת עבר — " + title, "past_exam", content + " " + "x " * 200)
+        for i in range(n):
+            tutor._exec("INSERT INTO tutor_questions (exam, unit_id, topic, kind, origin, stem, options, "
+                        "correct, explanation, verified, created_at) VALUES (?, ?, 'נ', 'mcq', 'past_exam', "
+                        "?, '[]', 0, '', 'official', 'x')", (code, uid, f"{title} שאלה {i}"))
+        return uid
+    assert run(tutor.quick(1, "בחינות עבר פירוט")) == "עוד לא נקלטו בחינות עבר."
+    exam("economics", "economy_2026", "שאלון בחינה בכלכלה קיץ", 20)
+    partial = exam("economics", "economy25B", "שאלון בחינה בכלכלה מועד ב", 11)
+    misfiled = exam("finance", "accounting12525", "שאלון בחינה בחשבונאות מועד ב", 20)
+    text = run(tutor.quick(1, "בחינות עבר פירוט"))
+    assert "כלכלה: 2 בחינות, 31 שאלות" in text
+    assert "economy_2026: 20 שאלות\n" in text
+    assert f"#{partial} economy25B: 11 שאלות ⚠️ מעט שאלות" in text
+    assert f"#{misfiled} accounting12525: 20 שאלות ⚠️ לפי הכותרת שייך לחשבונאות" in text
+    assert "2 בחינות מסומנות" in text
+    assert "שייכת עכשיו לחשבונאות" in run(tutor.quick(1, f"העבירי בחינת עבר {misfiled} לחשבונאות"))
+    assert tutor._one("SELECT COUNT(*) AS n FROM tutor_questions WHERE exam = 'accounting' "
+                      "AND origin = 'past_exam'")["n"] == 20
+    assert "1 בחינות מסומנות" in run(tutor.quick(1, "בחינות עבר פירוט"))
+    assert "לא מצאתי" in run(tutor.quick(1, "העבירי בחינת עבר 9999 לכלכלה"))
+
+
 @pytest.mark.full_plan
 def test_weak_and_sim_sessions_run_in_telegram(fresh, monkeypatch):
     monkeypatch.setattr(ts, "WEAK_EVERY", 1)
