@@ -424,11 +424,20 @@ async def _redo_one(u: dict) -> tuple[bool, str]:
         logger.exception("חילוץ מחדש נכשל")
         items = []
     good = [i for i in items if i["correct"] is not None]
+    # למה חסר: שאלה שנמצאה אבל אין לה תשובה במפתח (למשל בוטלה) היא חוסר נכון;
+    # שאלה שלא נמצאה בכלל היא חוסר של החילוץ
+    no_key = [str(i["number"]) for i in items if i["correct"] is None]
+    have = {i["number"] for i in items}
+    lost = [str(n) for n in range(1, 21) if n not in have] if items else []
+    why = "; ".join(x for x in (
+        ("בלי תשובה במפתח: " + ", ".join(no_key)) if no_key else "",
+        ("לא נמצאו: " + ", ".join(lost)) if lost else "") if x)
+    why = f" ({why})" if why else ""
     if len(good) == u["n"] or (len(good) < u["n"] and len(good) < REDO_MIN):
-        return False, f"• {title}: נשאר {u['n']} (החילוץ החדש נתן {len(good)})"
+        return False, f"• {title}: נשאר {u['n']}, החילוץ החדש נתן {len(good)}{why}"
     tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ? AND origin = 'past_exam'", (u["id"],))
     tutor.save_past_exam(exam, u["id"], items)
-    return True, f"• {title}: {u['n']} ← {len(good)} שאלות"
+    return True, f"• {title}: {u['n']} ← {len(good)} שאלות{why}"
 
 
 async def _redo_job(chat_id: int, units: list) -> None:
