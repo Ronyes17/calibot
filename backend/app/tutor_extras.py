@@ -360,8 +360,67 @@ def past_exams_detail() -> str:
     if len(lines) == 1:
         return "עוד לא נקלטו בחינות עבר."
     lines += ["", f"{flagged} בחינות מסומנות ב-⚠️." if flagged else "לא מצאתי משהו חשוד.",
-              "להעביר בחינה לקורס אחר: 'העבירי בחינת עבר 123 לכלכלה'."]
+              "'חילוץ מחדש של בחינות העבר' מתקן בחינות שאין בהן 20 שאלות.",
+              "להעביר בחינה לקורס אחר: 'העבירי בחינת עבר 123 לכלכלה'. למחוק כפילות: "
+              "'מחקי בחינת עבר 123'."]
     return "\n".join(lines)
+
+
+def _has_attempts(unit_id: int) -> bool:
+    return tutor._one("SELECT 1 AS x FROM tutor_attempts a JOIN tutor_questions q "
+                      "ON q.id = a.question_id WHERE q.unit_id = ? LIMIT 1", (unit_id,)) is not None
+
+
+def delete_past_exam(text: str) -> str:
+    m = re.search(r"(\d+)", text)
+    unit = tutor._one("SELECT * FROM tutor_units WHERE id = ? AND kind = 'past_exam'",
+                      (int(m.group(1)),)) if m else None
+    if unit is None:
+        return "לא מצאתי בחינת עבר עם המספר הזה. המספרים מופיעים ב'בחינות עבר פירוט'."
+    if _has_attempts(unit["id"]):
+        return "כבר ענית על שאלות מהבחינה הזאת, ולכן אני לא מוחקת אותה."
+    tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ?", (unit["id"],))
+    tutor._exec("DELETE FROM tutor_units WHERE id = ?", (unit["id"],))
+    return f"נמחקה: {unit['title']} (והשאלות שלה)."
+
+
+REDO_MIN = 18                    # חילוץ חדש מחליף את הישן רק אם יצא שלם יותר, או כמעט מלא
+
+
+async def _redo_job(chat_id: int, units: list) -> None:
+    """חילוץ מחדש של בחינות שנקלטו חלקית או עם כפילויות, מהטקסט שכבר שמור."""
+    lines, better = [], 0
+    for u in units:
+        exam = tutor._one("SELECT * FROM tutor_exams WHERE code = ?", (u["exam"],))
+        title = u["title"].replace("בחינת עבר — ", "")[:40]
+        try:
+            items = await tutor.past_exam_items(exam, u["content"])
+        except Exception:
+            logger.exception("חילוץ מחדש נכשל")
+            items = []
+        good = [i for i in items if i["correct"] is not None]
+        if len(good) == u["n"] or (len(good) < u["n"] and len(good) < REDO_MIN):
+            lines.append(f"• {title}: נשאר {u['n']} (החילוץ החדש נתן {len(good)})")
+            continue
+        tutor._exec("DELETE FROM tutor_questions WHERE unit_id = ? AND origin = 'past_exam'", (u["id"],))
+        tutor.save_past_exam(exam, u["id"], items)
+        better += 1
+        lines.append(f"• {title}: {u['n']} ← {len(good)} שאלות")
+    await tutor._tg("sendMessage", {"chat_id": chat_id, "text": (
+        f"📝 חילוץ מחדש: {better} בחינות עודכנו מתוך {len(units)}.\n" + "\n".join(lines)
+        + "\n\n'בחינות עבר פירוט' מציג את המצב המלא.")[:4000]})
+
+
+def redo_past_exams(chat_id: int) -> str:
+    units = [u for u in tutor._rows(
+        "SELECT u.id, u.exam, u.title, u.content, (SELECT COUNT(*) FROM tutor_questions q "
+        "WHERE q.unit_id = u.id AND q.origin = 'past_exam') AS n FROM tutor_units u "
+        "WHERE u.kind = 'past_exam' ORDER BY u.id") if u["n"] != 20 and not _has_attempts(u["id"])]
+    if not units:
+        return "אין מה לחלץ מחדש: בכל בחינות העבר יש בדיוק 20 שאלות."
+    tutor._spawn(_redo_job(chat_id, units))
+    return (f"מחלצת מחדש {len(units)} בחינות שיש בהן יותר או פחות מ-20 שאלות. זה ייקח כמה דקות, "
+            "ואשלח סיכום בסוף.")
 
 
 def move_past_exam(text: str) -> str:
@@ -373,6 +432,10 @@ def move_past_exam(text: str) -> str:
         return "לא מצאתי. הניסוח: 'העבירי בחינת עבר 123 לכלכלה' (המספר מופיע ב'בחינות עבר פירוט')."
     if unit["exam"] == exam["code"]:
         return f"הבחינה הזאת כבר ב{exam['name']}."
+    if tutor._one("SELECT 1 AS x FROM tutor_units WHERE exam = ? AND content_hash = ?",
+                  (exam["code"], unit["content_hash"])):
+        return (f"אותה בחינה כבר קיימת ב{exam['name']}. אם זו כפילות, אפשר למחוק את זו: "
+                f"'מחקי בחינת עבר {unit['id']}'.")
     tutor._exec("UPDATE tutor_units SET exam = ? WHERE id = ?", (exam["code"], unit["id"]))
     tutor._exec("UPDATE tutor_questions SET exam = ? WHERE unit_id = ?", (exam["code"], unit["id"]))
     return f"הועבר: {unit['title']} שייכת עכשיו ל{exam['name']}."
@@ -546,6 +609,10 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return start_listening(chat_id, tutor.resolve_exam(t))
     if re.search(r"^(בחינות עבר|מבחני עבר|שאלוני עבר) (פירוט|מפורט)$", t):
         return past_exams_detail()
+    if re.search(r"^(מחקי|תמחקי|למחוק) (את )?(בחינת|מבחן) (ה)?עבר", t):
+        return delete_past_exam(t)
+    if re.search(r"^(חילוץ מחדש|חלצי מחדש|לחלץ מחדש)( של| את)? ?(ה)?(בחינות|מבחני) (ה)?עבר", t):
+        return redo_past_exams(chat_id)
     if re.search(r"^(העבירי|תעבירי|להעביר) (את )?(בחינת|מבחן) (ה)?עבר", t):
         return move_past_exam(t)
     if re.search(PAST_RE, t):

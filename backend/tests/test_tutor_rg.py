@@ -1,6 +1,7 @@
 """בדיקות למקור רגב גוטמן ולבחינות עבר. בלי רשת."""
 import asyncio
 import json
+import re
 from datetime import datetime
 
 import pytest
@@ -282,3 +283,32 @@ def test_sample_lesson_goes_to_its_real_place_when_listed_again():
     assert [i["title"] for i in tutor_rg.parse_outline(page, "c")] == ["a1", "b1", "c1"]
     once = head + link("l2", "b1") + link("l1", "a1") + link("l3", "c1")
     assert [i["title"] for i in tutor_rg.parse_outline(once, "c")] == ["a1", "c1", "b1"]
+
+
+def test_past_exam_is_read_by_question_number_with_retries(monkeypatch):
+    calls = []
+
+    def q(n, correct=0, stem=None):
+        return {"number": n, "topic": "נ", "stem": stem or f"נוסח מלא של שאלה מספר {n} בבחינה",
+                "options": ["א", "ב", "ג", "ד", "ה"], "correct": correct}
+
+    async def fake_llm(prompt, max_tokens=4000):
+        lo = int(re.search(r"שאלות מספר (\d+) עד", prompt).group(1))
+        calls.append(lo)
+        assert "תשובות נכונות: 1 א" in prompt.split("השאלון:")[0]          # המפתח כולו, לא רק סוף הקובץ
+        if lo == 1:
+            return json.dumps([q(1), q(2), q(2, stem="אותה שאלה שוב בניסוח קצת אחר"), q(3), q(4), q(5), q(9)])
+        if lo == 6:
+            return None if calls.count(6) < 3 else json.dumps([q(n) for n in range(6, 11)])
+        if lo == 11:
+            return "לא JSON" if calls.count(11) < 2 else json.dumps([q(n, None if n == 13 else 2) for n in range(11, 16)])
+        return json.dumps([q(16), q(17), q("18"), {"number": 19, "stem": "קצר", "options": []}])
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    monkeypatch.setattr(tutor, "PAST_EXAM_WAITS", (0, 0))
+    exam = tutor.resolve_exam("כלכלה")
+    content = "מבחן בכלכלה " + "שאלה ארוכה " * 3000 + "תשובות נכונות: 1 א 2 ב " + "שורה במפתח " * 300
+    items = run(tutor.past_exam_items(exam, content))
+    assert [i["number"] for i in items] == list(range(1, 19))          # כל מספר פעם אחת; 9 מחוץ לטווח לא נכנס פעמיים
+    assert calls == [1, 6, 6, 6, 11, 11, 16]                           # קריאה שנכשלה חוזרת; אין 21-25 כשהמפתח נגמר ב-20
+    unit_id, _ = tutor.save_unit("economics", "בחינת עבר ב", "past_exam", content)
+    assert tutor.save_past_exam(exam, unit_id, items) == (17, 1)       # שאלה 13 בלי תשובה במפתח
