@@ -259,3 +259,24 @@ def test_uploaded_past_exam_uses_the_answer_key(monkeypatch):
     assert "נקלטה בחינת עבר, 1 שאלות" in msg
     q = tutor._one("SELECT * FROM tutor_questions WHERE origin = 'past_exam'")
     assert q["correct"] == 3 and q["verified"] == "official"
+
+
+def test_exam_file_without_caption_is_taken_as_a_past_exam(monkeypatch):
+    doc = lambda name, caption=None: {"document": {"file_name": name, "file_id": "f"},
+                                      **({"caption": caption} if caption else {})}
+    for name in ("EconomicsExamQuestionnaireWinterB26.pdf", "accounting_winter25A.pdf",
+                 "statisticsSummerB25.pdf", "economy_2026.pdf", "ACCOUNTING_SUMMER26.pdf"):
+        assert tutor.wants(doc(name)), name
+    assert not tutor.wants(doc("חוזה שכירות.pdf"))
+    assert not tutor.wants(doc("economics.docx"))
+    assert not tutor.wants(doc("accounting_winter25A.pdf", "תשמרי את זה במסמכים"))   # כיתוב אחר מנצח
+
+    async def fake_llm(prompt, max_tokens=4000):
+        assert prompt.startswith("זה טקסט של שאלון")
+        return json.dumps([{"number": 1, "topic": "מאזן", "stem": "מהו ההון העצמי כאשר...",
+                            "options": ["א", "ב", "ג", "ד", "ה"], "correct": 0}])
+    monkeypatch.setattr(tutor, "_llm", fake_llm)
+    monkeypatch.setattr(tutor, "pdf_pages", lambda raw: ("טקסט של בחינה בלי שם הקורס " * 30, []))
+    msg = run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
+    assert "חשבונאות: נקלטה בחינת עבר, 1 שאלות" in msg
+    assert "כבר קיימת" in run(tutor.ingest(b"%PDF", "accounting_winter25A.pdf"))
