@@ -332,6 +332,47 @@ def past_exams_text() -> str:
     return "\n".join(lines)
 
 
+def course_order_text(exam: dict) -> str:
+    """
+    סדר הלימוד של קורס כפי שהוא שמור אצלי: השיעורים לפי המיקום שלהם באתר הקורס,
+    עם שם השיעור מהאתר וכמה יחידות יש בו. לבדיקה מול רשימת השיעורים באתר.
+    """
+    rows = tutor._rows(
+        "SELECT u.id, u.title, i.lesson, i.position, "
+        "EXISTS (SELECT 1 FROM tutor_plan_done d WHERE d.unit_id = u.id) AS done "
+        "FROM tutor_units u LEFT JOIN tutor_rg_items i ON i.url = u.source "
+        "WHERE u.exam = ? AND u.kind != 'past_exam' "
+        "ORDER BY (i.position IS NULL), i.position, u.id", (exam["code"],))
+    if not rows:
+        return f"אין עדיין חומר ב{exam['name']}."
+    lessons, loose = [], []
+    for r in rows:
+        if r["position"] is None or not r["lesson"]:
+            loose.append(r)
+        elif lessons and lessons[-1]["name"] == r["lesson"]:
+            lessons[-1]["units"].append(r)
+        else:
+            lessons.append({"name": r["lesson"], "units": [r]})
+    lines = [f"📚 סדר הלימוד ב{exam['name']}: {len(lessons)} שיעורים, {len(rows)} יחידות", ""]
+    seen, split = set(), []
+    for n, les in enumerate(lessons, 1):
+        done = sum(1 for u in les["units"] if u["done"])
+        mark = " ✅" if done == len(les["units"]) else (f" ({done} נלמדו)" if done else "")
+        lines.append(f"{n}. {les['name'][:60]} · {len(les['units'])} יחידות{mark}")
+        lines.append(f"    מתחיל ב: {les['units'][0]['title'][:50]}")
+        if les["name"] in seen:
+            split.append(les["name"][:40])               # אותו שיעור מופיע בשני מקומות: סדר חשוד
+        seen.add(les["name"])
+    if loose:
+        lines += ["", f"⚠️ {len(loose)} יחידות בלי מיקום באתר (נלמדות בסוף), למשל: "
+                  + ", ".join(u["title"][:30] for u in loose[:3])]
+    if split:
+        lines += ["", "⚠️ שיעורים שמופיעים בשני מקומות שונים בסדר: " + ", ".join(dict.fromkeys(split))]
+    if not loose and not split:
+        lines += ["", "לא מצאתי משהו חשוד בסדר. השווה את הרשימה לרשימת השיעורים באתר הקורס."]
+    return "\n".join(lines)
+
+
 FEW_QUESTIONS = 18               # בבחינת יסוד יש 20 שאלות; פחות מזה כנראה חילוץ חלקי
 
 
@@ -659,6 +700,11 @@ async def quick(chat_id: int, t: str) -> Optional[str]:
         return await sheet_request(t)
     if re.search(LISTEN_RE, t):
         return start_listening(chat_id, tutor.resolve_exam(t))
+    if re.search(r"^סדר (ה)?(שיעורים|לימוד|קורס|יחידות)", t):
+        exam = tutor.resolve_exam(t)
+        if exam is None:
+            return "של איזה קורס? למשל: סדר השיעורים בחשבונאות"
+        return course_order_text(exam)
     if re.search(r"^(בחינות עבר|מבחני עבר|שאלוני עבר) (פירוט|מפורט)$", t):
         return past_exams_detail()
     from app import tutor_rg

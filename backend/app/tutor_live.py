@@ -679,12 +679,9 @@ DAY_RE = (r"^((אני רוצה |בואי |אפשר )?(להתחיל|נתחיל|מ
 
 
 def _pick_next(live: dict) -> Optional[dict]:
-    """המפגש הבא של היום: קודם קורס שעוד לא נלמד היום, אחרת פשוט המפגש הבא."""
+    """המפגש הבא של היום: הקורס הראשון בסדר הקורסים שעוד לא נלמד היום, גם כשמתחילים באיחור."""
     from app import tutor_sessions as ts
-    studied = json.loads(live.get("studied") or "[]")
-    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' "
-                       "ORDER BY day, slot")
-    return next((r for r in rows if r["exam"] not in studied), None) or ts.next_planned()
+    return ts.next_in_order(json.loads(live.get("studied") or "[]"))
 
 
 def _sync_step(live: dict) -> tuple[dict, Optional[dict], Optional[dict]]:

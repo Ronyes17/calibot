@@ -310,3 +310,27 @@ def test_pace_advice_offers_more_time_only_when_the_exam_is_at_risk(fresh):
     assert after["end"] > before["end"] or len(after["days"]) > len(before["days"])
     assert sessions()[-1]["day"] < last                        # התוכנית התקצרה
     assert "קצב הלמידה מול הבחינות" in fresh["sent"][-1][1]["text"]
+
+
+def test_course_order_lists_lessons_by_site_position_and_flags_oddities(fresh):
+    def unit(title, lesson=None, pos=None):
+        url = f"https://site.example/{title}"
+        uid, _ = tutor.save_unit("accounting", title, "transcript", title + " תוכן " * 50, url)
+        if lesson:
+            tutor._exec("INSERT INTO tutor_rg_items (exam, kind, url, lesson, title, position) "
+                        "VALUES ('accounting', 'video', ?, ?, ?, ?)", (url, lesson, title, pos))
+        return uid
+    unit("מלאי חלק א", "שיעור 2 - מלאי", 30)                    # נקלט ראשון, אבל באתר הוא אחרי
+    first = unit("סוגי התאגדויות", "שיעור 1 - מבוא", 10)
+    unit("הכרת הדוחות", "שיעור 1 - מבוא", 20)
+    text = run(tutor.quick(1, "סדר השיעורים בחשבונאות"))
+    assert "2 שיעורים, 3 יחידות" in text
+    assert text.index("1. שיעור 1 - מבוא · 2 יחידות") < text.index("2. שיעור 2 - מלאי · 1 יחידות")
+    assert "מתחיל ב: סוגי התאגדויות" in text and "לא מצאתי משהו חשוד" in text
+    tutor._exec("INSERT INTO tutor_plan_done (unit_id, at) VALUES (?, 'x')", (first,))
+    unit("קובץ שהועלה ביד")
+    unit("המשך מבוא", "שיעור 1 - מבוא", 40)                     # שיעור 1 חוזר אחרי שיעור 2
+    text = run(tutor.quick(1, "סדר השיעורים בחשבונאות"))
+    assert "(1 נלמדו)" in text and "1 יחידות בלי מיקום באתר" in text
+    assert "שיעורים שמופיעים בשני מקומות" in text and "שיעור 1 - מבוא" in text.split("שני מקומות")[1]
+    assert "של איזה קורס" in run(tutor.quick(1, "סדר השיעורים"))
