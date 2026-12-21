@@ -1057,6 +1057,29 @@ def next_planned() -> Optional[dict]:
                       "ORDER BY day, slot LIMIT 1")
 
 
+def next_in_order(studied: Optional[list] = None) -> Optional[dict]:
+    """
+    המפגש שנפתח עכשיו: של הקורס הראשון, לפי סדר הקורסים, שעוד לא נלמד היום.
+    השעון לא קובע את הסדר: מי שמתחיל את היום באיחור, אחרי שהחלק של הקורס הראשון
+    כבר עבר, עדיין מתחיל ממנו ולא מהקורס שהחלק שלו חל עכשיו.
+    """
+    from app import tutor_teach
+    rows = tutor._rows("SELECT * FROM tutor_plan_sessions WHERE state = 'planned' ORDER BY day, slot")
+    if not rows:
+        return None
+    if studied is None:
+        studied = [r["exam"] for r in tutor._rows(
+            "SELECT exam FROM tutor_plan_sessions WHERE day = ? AND state IN "
+            "('done', 'partial', 'active')", (tutor._today().isoformat(),))]
+    first = {}
+    for r in rows:
+        first.setdefault(r["exam"], r)
+    for exam in tutor_teach._targets():
+        if exam["code"] in first and exam["code"] not in studied:
+            return first[exam["code"]]
+    return rows[0]
+
+
 def activate(session: dict) -> dict:
     """הופך מפגש מתוכנן לפעיל וקובע את השלבים שלו. מחזיר את המפגש המעודכן."""
     today = tutor._today().isoformat()
@@ -1091,7 +1114,7 @@ async def start_session(chat_id: int) -> str:
         await _send_step(chat_id, session)
         return ""
     rebuild()
-    session = next_planned()
+    session = next_in_order()
     if session is None:
         return "אין מפגש מתוכנן: או שאין עדיין חומר, או שעברת על הכול. 💪"
     session = activate(session)
@@ -1254,7 +1277,7 @@ async def _finish(chat_id: int, session: dict, complete: bool, wait_calendar: bo
         rebuild()
         notes = []
         _sync_later()
-    nxt = next_planned()
+    nxt = next_in_order()
     lines = ["🏁 המפגש הושלם." if complete else "⏸ עצרנו כאן. מה שלא הספקנו חוזר לתור.",
              f"למדת {minutes} דקות, {learned} יחידות."
              if minutes <= max(session["minutes"] * 3, 60)   # מפגש שנשאר פתוח שעות: השעון לא אומר כלום

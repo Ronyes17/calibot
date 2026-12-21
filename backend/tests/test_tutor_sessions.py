@@ -729,3 +729,21 @@ def test_sessions_never_overrun_their_slot_and_big_units_take_several(fresh):
         assert total <= (end - start).seconds // 60, (r["title"], total)
     holding = [r for r in rows if uid in json.loads(r["units"])]
     assert len(holding) >= 4                                        # 200 דק' לא נספרות כמפגש אחד
+
+
+def test_late_start_still_opens_the_first_course(fresh):
+    """יום שמתחיל באיחור: החלק של כלכלה כבר עבר, אבל היום עדיין נפתח בכלכלה."""
+    for code in ("economics", "accounting", "finance"):
+        course(n_units=8, exam=code)
+    ts.set_schedule("ימי לימוד ראשון עד חמישי 09:00-13:00, כלכלה 80 דקות, חשבונאות 65 דקות, מימון 65 דקות")
+    fresh["clock"]["now"] = datetime(2026, 12, 21, 11, 0, tzinfo=tutor.TZ)   # שני, אחרי החלק הראשון
+    ts.rebuild()
+    by_clock = ts.next_planned()
+    assert (by_clock["day"], by_clock["exam"]) == ("2026-12-21", "accounting")   # לפי השעון: חשבונאות
+    first = ts.next_in_order()
+    assert first["exam"] == "economics"                                      # לפי סדר הקורסים: כלכלה
+    ts.activate(first)
+    assert ts.active_session()["exam"] == "economics"
+    assert ts.next_in_order()["exam"] == "accounting"                        # אחריה חשבונאות, ואז מימון
+    assert ts.next_in_order(["economics", "accounting"])["exam"] == "finance"
+    assert ts.next_in_order(["economics", "accounting", "finance"]) is not None   # הכול נלמד: פשוט הבא בתור
